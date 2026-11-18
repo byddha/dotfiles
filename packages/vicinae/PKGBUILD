@@ -5,9 +5,9 @@
 # shellcheck disable=SC2034
 # shellcheck disable=SC2154
 pkgname=vicinae
-pkgver=0.29.2
+pkgver=0.30.1
 pkgrel=1.1
-_commit=4e7af129ca89fbb6574c8409a4d32ad468c7161d
+_commit=23fec1e1da14c422fba01db5c286589b6e946d06
 pkgdesc="A focused launcher for your desktop — native, fast, extensible"
 arch=('x86_64' 'aarch64')
 url="https://github.com/vicinaehq/vicinae"
@@ -16,6 +16,7 @@ depends=(
   'nodejs'
   'qt6-base'
   'qt6-svg'
+  'qt6-multimedia'
   'layer-shell-qt'
   'libqalculate'
   'qtkeychain-qt6'
@@ -44,10 +45,10 @@ source=(
   "vicinae-tab-primary-action.patch"
 )
 
-sha256sums=('8836ab5f046a6f6b40c510e689834dd94c348129e102d867e07692c29b1da1dd'
+sha256sums=('cbbf86706e36b038ebfd69fda68fa3e0081d520e44cf8663ba05cc122e51ab8a'
             '196fc6a6afea06fc94d6ca4ff45c422bdef02aa25b8f2a80579dce27e56a2ae1'
             '8b79797c5440207c77dd1f4872c0a2c077257ed51617e3e270fce74249c149df'
-            'd572d99bc7b0e0c77c7265dfa0bd1e3106fb5e03bb68d00e461dc3891601b6e4')
+            '0410d4122e01004716fd327676a3cda6a376d9f7172ba09c3dfc98da8600b05e')
 
 prepare() {
   patch -d "$pkgname-$pkgver" -Np1 -i "$srcdir/vicinae-focus-after-close.patch"
