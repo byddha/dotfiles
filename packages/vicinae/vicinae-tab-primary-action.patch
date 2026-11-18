@@ -1,6 +1,8 @@
---- a/src/server/src/ui/qml/actions/ActionListPanel.qml	2026-09-30 15:32:42.000000000 +0300
-+++ b/src/server/src/ui/qml/actions/ActionListPanel.qml	2026-10-11 13:11:57.212482943 +0300
-@@ -287,6 +287,7 @@
+diff --git a/src/server/src/ui/qml/actions/ActionListPanel.qml b/src/server/src/ui/qml/actions/ActionListPanel.qml
+index 384f864..2c8b922 100644
+--- a/src/server/src/ui/qml/actions/ActionListPanel.qml
++++ b/src/server/src/ui/qml/actions/ActionListPanel.qml
+@@ -287,6 +287,7 @@ Item {
                      }
                      Keys.onReturnPressed: root.activateCurrent()
                      Keys.onEnterPressed: root.activateCurrent()
@@ -8,9 +10,11 @@
                  }
              }
          }
---- a/src/server/src/ui/qml/launcher/ArgCompleter.qml	2026-09-30 15:32:42.000000000 +0300
-+++ b/src/server/src/ui/qml/launcher/ArgCompleter.qml	2026-10-11 13:12:02.995949269 +0300
-@@ -147,7 +147,7 @@
+diff --git a/src/server/src/ui/qml/launcher/ArgCompleter.qml b/src/server/src/ui/qml/launcher/ArgCompleter.qml
+index 5bcac23..add8d70 100644
+--- a/src/server/src/ui/qml/launcher/ArgCompleter.qml
++++ b/src/server/src/ui/qml/launcher/ArgCompleter.qml
+@@ -147,7 +147,7 @@ RowLayout {
                          }
                          Keys.onTabPressed: event => {
                              if (argLoader.isLast) {
@@ -19,7 +23,7 @@
                                  event.accepted = true;
                              } else {
                                  event.accepted = false;
-@@ -232,7 +232,7 @@
+@@ -232,7 +232,7 @@ RowLayout {
  
                          Keys.onTabPressed: event => {
                              if (argLoader.isLast) {
@@ -28,20 +32,30 @@
                                  event.accepted = true;
                              } else {
                                  event.accepted = false;
---- a/src/server/src/ui/qml/launcher/SearchBar.qml	2026-09-30 15:32:42.000000000 +0300
-+++ b/src/server/src/ui/qml/launcher/SearchBar.qml	2026-10-11 13:11:57.212528118 +0300
-@@ -310,8 +310,15 @@
+diff --git a/src/server/src/ui/qml/launcher/SearchBar.qml b/src/server/src/ui/qml/launcher/SearchBar.qml
+index 6132cd5..25f04f8 100644
+--- a/src/server/src/ui/qml/launcher/SearchBar.qml
++++ b/src/server/src/ui/qml/launcher/SearchBar.qml
+@@ -310,16 +310,15 @@ Item {
                          event.accepted = Launcher.forwardKey(event.key, event.modifiers, event.nativeScanCode);
                      }
                  }
+-                Keys.onBacktabPressed: event => {
+-                    event.accepted = false;
+-                }
 +                // left-hand use: Tab and Shift+Tab act as Return and Shift+Return, so they run
 +                // the primary and secondary action instead of moving focus out of the search bar
-+                Keys.onTabPressed: event => {
+                 Keys.onTabPressed: event => {
+-                    if (Launcher.canAskAI) {
+-                        Launcher.handleTab();
+-                        event.accepted = true;
+-                    } else {
+-                        event.accepted = false;
+-                    }
 +                    Launcher.forwardKey(Qt.Key_Return, Qt.NoModifier, 0);
 +                    event.accepted = true;
 +                }
-                 Keys.onBacktabPressed: event => {
--                    event.accepted = false;
++                Keys.onBacktabPressed: event => {
 +                    Launcher.forwardKey(Qt.Key_Return, Qt.ShiftModifier, 0);
 +                    event.accepted = true;
                  }
