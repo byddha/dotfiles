@@ -4,8 +4,8 @@
 # Contributor: Gabriel Fox <inbox@gabrielfox.dev>
 
 pkgname=(hyprland hyprpm)
-pkgver=0.57.0
-pkgrel=3.2
+pkgver=0.57.2
+pkgrel=2.1
 pkgdesc='a highly customizable dynamic tiling Wayland compositor'
 arch=(x86_64 aarch64)
 url="https://github.com/hyprwm/${pkgname^}"
@@ -69,8 +69,8 @@ optdepends=('hyprpm: build and install plugins'
             'hyprshutdown: clean logout and shutdown helper'
             'xdg-desktop-portal-hyprland: xdg-desktop-portal backend for hyprland')
 provides=(wayland-compositor)
-# Hyprland v0.57.0, pinned to its release commit.
-_commit=0aa6745f705f2c4b0a5004eb019ef76e5bbdb426
+# Hyprland v0.57.2, pinned to its release commit.
+_commit=11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947
 source=("hyprland::git+$url.git#commit=$_commit"
         "udis86::git+https://github.com/canihavesomecoffee/udis86.git"
         hyprland-capture-offscreen-windows.patch
