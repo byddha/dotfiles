@@ -38,7 +38,7 @@ return {
             desc = "Set conditional breakpoint",
         },
         {
-            "leader>dl",
+            "<leader>dl",
             function()
                 require("dap").run_last()
             end,

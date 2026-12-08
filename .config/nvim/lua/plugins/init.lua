@@ -3,7 +3,7 @@ return {
         -- "dms" is colors/dms.lua, written by theme-set from the DMS palette:
         -- base46's kanagawa tinted towards the current desktop accent.
         -- Not a base46-* name, so it cannot be lazy loaded on colorscheme.
-        "AvengeMedia/base46",
+        "duxlabs-dev/base46",
         lazy = false,
         priority = 1500,
         opts = {},
