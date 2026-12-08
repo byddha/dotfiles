@@ -3,7 +3,7 @@ return {
 
     dependencies = {
         "rafamadriz/friendly-snippets",
-        "echasnovski/mini.nvim",
+        "nvim-mini/mini.nvim",
     },
 
     version = "*",
