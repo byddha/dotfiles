@@ -167,7 +167,7 @@ function M.layout_hud(bounds, d)
 
     hb.mute = { id = "mute", x = rx - sq_w, y = btn_y, w = sq_w, h = btn_h }
 
-    -- Middle zone between Redo and Mute: always-hoverable [i] glyph + airy title & Ends
+    -- Middle zone between Redo and Mute: always-hoverable [i] glyph + stacked original/parsed title
     local mid_x = hb.redo.x + hb.redo.w + 12 * sc
     local mid_right = hb.mute.x - 14 * sc
     local title_rect = nil
@@ -175,7 +175,7 @@ function M.layout_hud(bounds, d)
         hb.info = { id = "info", x = mid_x, y = btn_y, w = sq_w, h = btn_h }
         local tx = mid_x + sq_w + 10 * sc
         if mid_right - tx >= 40 * sc then
-            title_rect = { x = tx, y = btn_y, w = mid_right - tx, h = btn_h }
+            title_rect = { x = tx, y = ctrl_cy - play_s * 0.5, w = mid_right - tx, h = play_s }
         end
     end
 
@@ -333,16 +333,24 @@ function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
         )
     end
 
-    -- Clean, airy inline Title
+    -- Stacked original filename + parsed pretty title underneath (aligned with Time / Ends)
     local tr = layout.title_rect
     if tr and tr.w >= 24 * sc then
         local tx = tr.x - ox
-        local ty = (tr.y + y_offset) - oy + tr.h * 0.5
+        local ty0_t = (tr.y + y_offset) - oy
         local title = d.title ~= "" and d.title or "mpv"
-        local f_title = f_mono("Medium", 10.6 * sc)
+        local pretty = d.pretty_title
+        local f_title = f_mono("Medium", 10.4 * sc)
+        local ty_main = pretty and (ty0_t + 8.5 * sc) or (ty0_t + tr.h * 0.5)
         local raw_tw = gfx.measure_text(title, f_title)
         local limit = raw_tw > tr.w and tr.w or nil
-        gfx.draw_text(cr, title, tx, ty, f_title, c.fg, vis, limit, "left")
+        gfx.draw_text(cr, title, tx, ty_main, f_title, c.fg, vis, limit, "left")
+        if pretty then
+            local f_pretty = f_sans("Medium", 9.8 * sc)
+            local pw = gfx.measure_text(pretty, f_pretty)
+            local plim = pw > tr.w and tr.w or nil
+            gfx.draw_text(cr, pretty, tx, ty0_t + 23.0 * sc, f_pretty, c.fg_muted, vis, plim, "left")
+        end
     end
 
     -- Mute box button
@@ -452,6 +460,7 @@ function M.draw_info_tooltip(canvas, layout, d, vis, dock_y_offset)
     local info = state.media_info()
 
     local f_title = f_mono("Bold", 11.2 * sc)
+    local f_pretty = f_sans("Medium", 10.6 * sc)
     local f_badge = f_mono("Medium", 9.4 * sc)
     local f_key = f_mono("Bold", 9.0 * sc)
     local f_val = f_mono("Medium", 10.0 * sc)
@@ -463,6 +472,10 @@ function M.draw_info_tooltip(canvas, layout, d, vis, dock_y_offset)
     local max_card_w = math.max(300 * sc, d.osd_w - 28 * sc)
 
     local raw_tw, title_h = gfx.measure_text(info.title, f_title)
+    local pretty_w, pretty_h = 0, 0
+    if info.pretty_title then
+        pretty_w, pretty_h = gfx.measure_text(info.pretty_title, f_pretty)
+    end
     local badge_w = info.badge ~= "" and (gfx.measure_text(info.badge, f_badge) + 12 * sc) or 0
     local end_w = info.ends and gfx.measure_text(info.ends, f_badge, nil, true) or 0
     local rem_str = d.duration > 0 and ("· " .. gfx.format_time(math.max(0, d.duration - d.time_pos) / math.max(0.25, d.speed)) .. " left") or nil
@@ -473,13 +486,14 @@ function M.draw_info_tooltip(canvas, layout, d, vis, dock_y_offset)
         + rem_w
     local has_sub = (info.badge ~= "" or info.ends ~= nil)
 
-    local content_w = math.max(raw_tw, sub_w)
+    local content_w = math.max(raw_tw, pretty_w, sub_w)
     for _, r in ipairs(info.rows) do
         local vw = gfx.measure_text(r.value, f_val, nil, true)
         content_w = math.max(content_w, key_col_w + vw)
     end
 
-    local header_h = math.floor((title_h + (has_sub and (36 * sc) or (18 * sc))) + 0.5)
+    local pretty_gap = info.pretty_title and (pretty_h + 4 * sc) or 0
+    local header_h = math.floor((title_h + pretty_gap + (has_sub and (36 * sc) or (18 * sc))) + 0.5)
     local rows_h = #info.rows > 0 and (#info.rows * row_h + 14 * sc) or 0
     local card_w = math.floor(math.min(max_card_w, content_w + pad_l + pad_r + 4 * sc) + 0.5)
     local card_h = math.floor(header_h + rows_h + 0.5)
@@ -493,11 +507,17 @@ function M.draw_info_tooltip(canvas, layout, d, vis, dock_y_offset)
     gfx.set_color(cr, c.accent, vis)
     cairo.cairo_fill(cr)
 
-    -- Row 1: Full untruncated title
+    -- Row 1: Full untruncated original filename + parsed pretty title underneath
     local max_tw = card_w - pad_l - pad_r
     local title_y = pad + 11 * sc + title_h * 0.5
     local title_limit = raw_tw > max_tw and max_tw or nil
     gfx.draw_text(cr, info.title, pad + pad_l, title_y, f_title, c.fg, vis, title_limit, "left")
+
+    if info.pretty_title then
+        local py = pad + 11 * sc + title_h + 4 * sc + pretty_h * 0.5
+        local plim = pretty_w > max_tw and max_tw or nil
+        gfx.draw_text(cr, info.pretty_title, pad + pad_l, py, f_pretty, c.fg_muted, vis, plim, "left")
+    end
 
     -- Row 2: Resolution badge + Ends HH:MM + Remaining
     if has_sub then

@@ -27,6 +27,7 @@ local d = {
 
     path = "",
     title = "",
+    pretty_title = nil,
     video_w = 0,
     video_h = 0,
     video_dw = 0,
@@ -174,6 +175,158 @@ local function format_source_dir(path)
     local norm = path:gsub("\\", "/")
     local parent = norm:match(".*/([^/]+)/[^/]+$")
     return parent
+end
+
+local TECH_TOKENS = {
+    "^%d%d%d%d?[PI]$", "^4K$", "^WEB%-?DL$", "^WEBRIP$", "^BLU%-?RAY$",
+    "^BDRIP$", "^BRRIP$", "^UHD$", "^REMUX$", "^HDTV$", "^DVDRIP$", "^IMAX$",
+    "^HYBRID$", "^PROPER$", "^REPACK$", "^DUAL$", "^MULTI$", "^HDR%d*%+?$",
+    "^DOVI$", "^DV$", "^SDR$", "^H%.?26[45]$", "^X26[45]$", "^HEVC$", "^AVC$",
+    "^AV1$", "^AAC", "^DDP?", "^DD%+", "^EAC3$", "^AC3$", "^DTS", "^TRUEHD$",
+    "^ATMOS$", "^FLAC$", "^OPUS$", "^NF$", "^AMZN$", "^DSNP$", "^CR$",
+    "^HMAX$", "^ATVP$", "^MA$", "^HULU$", "^HIDI$",
+}
+
+local function is_tech_token(tok)
+    local u = tok:upper()
+    for _, pat in ipairs(TECH_TOKENS) do
+        if u:match(pat) then return true end
+    end
+    return false
+end
+
+local function clean_dots(s)
+    if not s or s == "" then return "" end
+    s = s:gsub("_", " ")
+    local saved = {}
+    -- Protect dotted acronyms like P.O.V. and title prefixes like Dr. / Mr.
+    s = s:gsub("%f[%a](%a%.%a%.%a[%a%.]*)", function(tok)
+        if tok:match("^%a%.%a%.%a") and not tok:match("%a%a") then
+            saved[#saved + 1] = tok
+            return "\1" .. #saved .. "\1"
+        end
+        return tok
+    end)
+    s = s:gsub("%f[%a]([DdMm][rs]s?%.)%s*", function(tok)
+        saved[#saved + 1] = tok
+        return "\1" .. #saved .. "\1 "
+    end)
+    s = s:gsub("%.", " ")
+    s = s:gsub("\1(%d+)\1", function(i) return saved[tonumber(i)] end)
+    s = s:gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
+    s = s:gsub("^%-+%s*", ""):gsub("%s*%-+$", "")
+    return s
+end
+
+local function extract_ep_title(rest)
+    if not rest or rest == "" then return nil end
+    rest = rest:gsub("^[%. _%-]+", "")
+    if rest == "" then return nil end
+    local cut = #rest + 1
+    local pos = 1
+    while pos <= #rest do
+        local s, e, tok = rest:find("([^%. _]+)", pos)
+        if not s then break end
+        if is_tech_token(tok) or tok:match("^%(%d%d%d%d?[pPiI]%)$") or tok:match("^%[%x%x%x%x%x%x%x%x%]$") then
+            cut = s
+            break
+        end
+        pos = e + 1
+    end
+    local cleaned = clean_dots(rest:sub(1, cut - 1))
+    return cleaned ~= "" and cleaned or nil
+end
+
+local function read_mediasort_parent(path)
+    if not path or path == "" or path:match("^https?://") then return nil, nil end
+    local norm = path:gsub("\\", "/")
+    local dir, parent = norm:match("^(.*/([^/]+))/[^/]+$")
+    if not dir or not parent then return nil, nil end
+    local f = io.open(dir .. "/.mediasort.json", "r")
+    if not f then return nil, nil end
+    local content = f:read("*a")
+    f:close()
+    local kind = content and content:match('"kind"%s*:%s*"(%a+)"') or nil
+    if kind ~= "show" and kind ~= "movie" then return nil, nil end
+    return parent, kind
+end
+
+local function strip_year_suffix(name)
+    local base, y = name:match("^(.-)%s*%((%d%d%d%d)%)$")
+    local yn = tonumber(y)
+    if base and yn and yn >= 1900 and yn <= 2099 then
+        return base
+    end
+    return name
+end
+
+-- Pure-Lua filename beautifier; uses sibling .mediasort.json folder title when present
+function M.parse_display_title(path, raw_title)
+    if not raw_title or raw_title == "" or (path and path:match("^https?://")) then
+        return nil
+    end
+    local ms_folder, ms_kind = read_mediasort_parent(path)
+    if ms_folder and ms_kind == "movie" then
+        return ms_folder ~= raw_title and ms_folder or nil
+    end
+
+    local stem = raw_title:gsub("%.[^%.]+$", "")
+    stem = stem:gsub("^%[[^%]]+%]%s*", "")
+
+    -- 1. Standard S01E02 (or S01E02E03 / S01E02-E03)
+    local pre, s_num, e_num, rest = stem:match("^(.-)[%. _%-]+[Ss](%d%d?)[Ee](%d%d%d?)(.*)$")
+    if s_num and e_num then
+        local e2, rest2 = rest:match("^%-?[Ee](%d%d%d?)(.*)$")
+        if e2 then rest = rest2 end
+        local show = ms_folder and strip_year_suffix(ms_folder) or clean_dots(pre)
+        if not ms_folder then
+            local base, y = show:match("^(.-)%s+%(?(%d%d%d%d)%)?$")
+            local yn = tonumber(y)
+            if base and yn and yn >= 1900 and yn <= 2099 then show = base end
+        end
+        local ep_tag = string.format("S%02dE%02d", tonumber(s_num), tonumber(e_num))
+        if e2 then ep_tag = ep_tag .. string.format("-E%02d", tonumber(e2)) end
+        local ep_title = extract_ep_title(rest)
+        local res = show .. " — " .. ep_tag
+        if ep_title then res = res .. " · " .. ep_title end
+        return res ~= raw_title and res or nil
+    end
+
+    -- 2. Fansub: "Title [S2] - 01[v2][A] (1080p) [CRC]"
+    local stripped = stem:gsub("%s*%[[^%]]*%]", ""):gsub("%s*%([^%)]*%)", ""):gsub("%s+$", "")
+    local f_pre, f_tail = stripped:match("^(.-)%s+%-%s+(%d+[vV]?%d*[A-Za-z]?)$")
+    if f_pre and f_tail then
+        local f_ep, f_rest = f_tail:match("^(%d+)(.*)$")
+        f_rest = f_rest:gsub("^[vV]%d+", "")
+        local suffix = (f_rest:match("^([A-Za-z])$") or ""):upper()
+        local s_pre, f_season = f_pre:match("^(.-)%s+[Ss](%d%d?)$")
+        local show = ms_folder and strip_year_suffix(ms_folder) or clean_dots(s_pre or f_pre)
+        local ep_tag = f_season
+            and string.format("S%02dE%02d%s", tonumber(f_season), tonumber(f_ep), suffix)
+            or string.format("Ep. %02d%s", tonumber(f_ep), suffix)
+        local res = show .. " — " .. ep_tag
+        return res ~= raw_title and res or nil
+    end
+
+    -- 3. Standalone movie fallback: "Title.2026.1080p..."
+    local m_pre, m_year = stem:match("^(.-)[%. _%-]+%((%d%d%d%d)%)")
+    if not m_pre then
+        m_pre, m_year = stem:match("^(.-)[%. _%-]+(%d%d%d%d)[%. _%-]")
+    end
+    local yn = tonumber(m_year)
+    if m_pre and yn and yn >= 1900 and yn <= 2099 then
+        local title = clean_dots(m_pre)
+        if title ~= "" then
+            local res = string.format("%s (%s)", title, m_year)
+            return res ~= raw_title and res or nil
+        end
+    end
+
+    -- 4. Inside a mediasort folder with non-standard filename
+    if ms_folder then
+        return ms_folder ~= raw_title and ms_folder or nil
+    end
+    return nil
 end
 
 -- On-demand media telemetry snapshot (zero polling overhead while tooltip is closed)
@@ -339,6 +492,7 @@ function M.media_info()
 
     return {
         title = title,
+        pretty_title = d.pretty_title,
         badge = badge,
         ends = ends,
         rows = rows,
@@ -624,13 +778,26 @@ function M.init(on_change)
         notify()
     end)
 
-    mp.observe_property("media-title", "string", function(_, v)
-        d.title = (v and v ~= "") and v or (mp.get_property("filename") or "")
+    local function refresh_title()
+        local is_url = d.path:match("^https?://") ~= nil
+        local fname = mp.get_property("filename") or ""
+        local mtitle = mp.get_property("media-title") or ""
+        if not is_url and fname ~= "" then
+            d.title = fname
+        else
+            d.title = mtitle ~= "" and mtitle or fname
+        end
+        d.pretty_title = M.parse_display_title(d.path, d.title)
+    end
+
+    mp.observe_property("media-title", "string", function()
+        refresh_title()
         notify()
     end)
 
     mp.observe_property("path", "string", function(_, v)
         d.path = v or ""
+        refresh_title()
         notify({ media = true })
     end)
 
