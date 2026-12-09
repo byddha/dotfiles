@@ -5,11 +5,11 @@ local msg = require("mp.msg")
 
 local CONFIG = {
     -- Preferred subtitle language patterns in priority order (Lua patterns, lowercase)
-    langs = { "en%-us", "eng?", "und" },
+    langs = { "^en%-us$", "^eng?$", "^en%-", "^und$" },
     -- Title keywords that identify non-dialogue tracks (signs/songs/forced)
     non_dialogue_keywords = { "sign", "song", "forced" },
     -- Title keywords that identify hearing-impaired / SDH tracks
-    sdh_keywords = { "sdh", "cc", "hearing" },
+    sdh_keywords = { "sdh", "%f[%w]cc%f[%W]", "hearing" },
 }
 
 local track_auto_selection = true
