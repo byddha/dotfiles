@@ -192,6 +192,23 @@ end
 -- HUD Drawing (Dock, Info Tooltip, Thumbnail Preview)
 -- =========================================================================
 
+local function ease_out_cubic(t)
+    local u = 1.0 - gfx.clamp(t, 0, 1)
+    return 1.0 - u * u * u
+end
+
+local function begin_press_scale(cr, ui, id, cx, cy)
+    if ui.press_id == id and (ui.press_t or 0) > 0.01 then
+        local s = 1.0 - 0.10 * math.sin(ui.press_t * gfx.PI)
+        cairo.cairo_save(cr)
+        cairo.cairo_translate(cr, cx, cy)
+        cairo.cairo_scale(cr, s, s)
+        cairo.cairo_translate(cr, -cx, -cy)
+        return true
+    end
+    return false
+end
+
 function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
     local c = M.style.colors
     local dock = layout.dock
@@ -203,7 +220,19 @@ function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
     local lx0, ly0 = pad, pad
     local br = math.floor(3 * sc + 0.5)
 
-    draw_panel(cr, lx0, ly0, dock.w, dock.h, dock.r, vis)
+    local sp = ui.spring_pos or vis
+    local draw_vis = gfx.clamp(vis * 1.4, 0, 1)
+    local v = draw_vis
+
+    cairo.cairo_save(cr)
+    local sx = gfx.clamp(gfx.lerp(0.95, 1.0, sp), 0.88, 1.02)
+    local sy = gfx.clamp(gfx.lerp(0.90, 1.0, sp), 0.85, 1.03)
+    local dcx, dcy = lx0 + dock.w * 0.5, ly0 + dock.h * 0.5
+    cairo.cairo_translate(cr, dcx, dcy)
+    cairo.cairo_scale(cr, sx, sy)
+    cairo.cairo_translate(cr, -dcx, -dcy)
+
+    draw_panel(cr, lx0, ly0, dock.w, dock.h, dock.r, draw_vis)
 
     -- Segmented Signal-Orange Seekbar
     local sb = layout.hitboxes.seek
@@ -213,13 +242,13 @@ function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
     local track_h = gfx.lerp(3.2 * sc, 5.4 * sc, ui.seek_hover)
 
     gfx.rounded_rect(cr, sbx, sby - track_h * 0.5, sbw, track_h, track_h * 0.5)
-    gfx.set_color(cr, c.track, vis)
+    gfx.set_color(cr, c.track, draw_vis)
     cairo.cairo_fill(cr)
 
     if d.duration > 0 and d.cache_time > d.time_pos then
         local cpct = gfx.clamp(d.cache_time / d.duration, 0, 1)
         gfx.rounded_rect(cr, sbx, sby - track_h * 0.5, sbw * cpct, track_h, track_h * 0.5)
-        gfx.set_color(cr, c.cache, vis)
+        gfx.set_color(cr, c.cache, draw_vis)
         cairo.cairo_fill(cr)
     end
 
@@ -234,19 +263,19 @@ function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
         local hp = ui.hover_seek_pct
         if hp > pct then
             gfx.rounded_rect(cr, sbx + sbw * pct, sby - track_h * 0.5, sbw * (hp - pct), track_h, track_h * 0.5)
-            gfx.set_color(cr, c.accent, 0.30 * vis * ui.seek_hover)
+            gfx.set_color(cr, c.accent, 0.30 * draw_vis * ui.seek_hover)
             cairo.cairo_fill(cr)
         end
         local hx = sbx + sbw * hp
         cairo.cairo_rectangle(cr, hx - 1 * sc, sby - track_h * 1.1, 2 * sc, track_h * 2.2)
-        gfx.set_color(cr, c.fg, 0.85 * vis * ui.seek_hover)
+        gfx.set_color(cr, c.fg, 0.85 * draw_vis * ui.seek_hover)
         cairo.cairo_fill(cr)
     end
 
     if pct > 0.0001 then
         local fill_w = math.min(sbw, math.max(track_h, sbw * pct))
         gfx.rounded_rect(cr, sbx, sby - track_h * 0.5, fill_w, track_h, track_h * 0.5)
-        gfx.set_color(cr, c.accent, vis)
+        gfx.set_color(cr, c.accent, draw_vis)
         cairo.cairo_fill(cr)
     end
 
@@ -255,7 +284,7 @@ function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
         for i = 2, #d.chapters do
             local cp = (d.chapters[i].time or 0) / d.duration
             if cp > 0.005 and cp < 0.995 then
-                gfx.set_color(cr, c.bg, vis)
+                gfx.set_color(cr, c.bg, draw_vis)
                 cairo.cairo_rectangle(cr, sbx + sbw * cp - 1.2, sby - track_h * 0.7, 2.4, track_h * 1.4)
                 cairo.cairo_fill(cr)
             end
@@ -268,183 +297,193 @@ function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
         local tr = 5.2 * sc * ui.seek_hover
         cairo.cairo_new_path(cr)
         cairo.cairo_arc(cr, tx, sby, tr, 0, 2 * gfx.PI)
-        gfx.set_color(cr, c.fg, vis)
+        gfx.set_color(cr, c.fg, draw_vis)
         cairo.cairo_fill(cr)
     end
 
-    -- Orange circular Play / Pause button
-    local hb_play = layout.hitboxes.play
-    local pcx = hb_play.x - ox + hb_play.w * 0.5
-    local pcy = (hb_play.y + y_offset) - oy + hb_play.h * 0.5
-    cairo.cairo_new_path(cr)
-    cairo.cairo_arc(cr, pcx, pcy, hb_play.w * 0.5, 0, 2 * gfx.PI)
-    gfx.set_color(cr, ui.hovered_id == "play" and c.accent_hover or c.accent, vis)
-    cairo.cairo_fill(cr)
-    if d.paused then
-        gfx.icon_play(cr, pcx + 1, pcy, 13 * sc, c.ink, vis)
-    else
-        gfx.icon_pause(cr, pcx, pcy, 13 * sc, c.ink, vis)
-    end
-
-    -- Monospace Time + stacked Ends HH:MM underneath
-    local hb_time = layout.hitboxes.time
-    local tx0, ty0 = hb_time.x - ox, (hb_time.y + y_offset) - oy
-    if ui.hovered_id == "time" then
-        gfx.rounded_rect(cr, tx0, ty0, hb_time.w, hb_time.h, br)
-        gfx.set_color(cr, c.bg_btn, vis)
+    if v > 0.01 then
+        -- Orange circular Play / Pause button with vector morph + press squash
+        local hb_play = layout.hitboxes.play
+        local pcx = hb_play.x - ox + hb_play.w * 0.5
+        local pcy = (hb_play.y + y_offset) - oy + hb_play.h * 0.5
+        local p_sc = begin_press_scale(cr, ui, "play", pcx, pcy)
+        cairo.cairo_new_path(cr)
+        cairo.cairo_arc(cr, pcx, pcy, hb_play.w * 0.5, 0, 2 * gfx.PI)
+        gfx.set_color(cr, ui.hovered_id == "play" and c.accent_hover or c.accent, v)
         cairo.cairo_fill(cr)
-    end
-    local display_cur = (ui.dragging == "seek" and ui.drag_seek_pct) and (ui.drag_seek_pct * d.duration) or d.time_pos
-    local t_cur = gfx.format_time(display_cur)
-    local t_right = d.show_remaining
-        and gfx.format_time(-math.max(0, d.duration - d.time_pos))
-        or gfx.format_time(d.duration)
-    local end_str = format_end_time(d)
-    local f_time = f_mono("Medium", 11.2 * sc)
-    local ty_main = end_str and (ty0 + 8.5 * sc) or (ty0 + hb_time.h * 0.5)
-    local tw1 = gfx.draw_text(cr, t_cur, tx0 + 6 * sc, ty_main, f_time, c.fg, vis, nil, "left", true)
-    gfx.draw_text(cr, " / " .. t_right, tx0 + 6 * sc + tw1, ty_main, f_time, c.fg_muted, vis, nil, "left", true)
-    if end_str then
-        gfx.draw_text(cr, end_str, tx0 + 6 * sc, ty0 + 23.0 * sc, f_mono("Medium", 9.0 * sc), c.accent, 0.92 * vis, nil, "left", true)
-    end
+        gfx.icon_play_pause(cr, pcx, pcy, 13 * sc, ui.play_morph or (d.paused and 1.0 or 0.0), c.ink, v)
+        if p_sc then cairo.cairo_restore(cr) end
 
-    -- Stateful Undo / Redo seek history buttons (dimmed when stack is empty)
-    for _, spec in ipairs({ { layout.hitboxes.undo, -1, d.can_undo }, { layout.hitboxes.redo, 1, d.can_redo } }) do
-        local hb, dir, enabled = spec[1], spec[2], spec[3]
-        local ux, uy = hb.x - ox, (hb.y + y_offset) - oy
-        local mode = (enabled and ui.hovered_id == hb.id) and "hover" or "idle"
-        draw_box_btn(cr, ux, uy, hb.w, hb.h, br, mode, enabled and vis or (0.55 * vis))
-        gfx.icon_undo_redo(cr, ux + hb.w * 0.5, uy + hb.h * 0.5, 13.0 * sc, dir, enabled and c.fg or c.fg_muted, (enabled and 1.0 or 0.40) * vis)
-    end
-
-    -- Dedicated [i] info glyph button (hover always opens full media/telemetry card)
-    local hb_info = layout.hitboxes.info
-    if hb_info then
-        local ix, iy = hb_info.x - ox, (hb_info.y + y_offset) - oy
-        local info_hov = (ui.hovered_id == "info")
-        draw_box_btn(cr, ix, iy, hb_info.w, hb_info.h, br, info_hov and "active" or "idle", vis)
-        gfx.icon_info(
-            cr,
-            ix + hb_info.w * 0.5,
-            iy + hb_info.h * 0.5,
-            13.5 * sc,
-            info_hov and c.accent or c.fg_muted,
-            vis
-        )
-    end
-
-    -- Stacked original filename + parsed pretty title underneath (aligned with Time / Ends)
-    local tr = layout.title_rect
-    if tr and tr.w >= 24 * sc then
-        local tx = tr.x - ox
-        local ty0_t = (tr.y + y_offset) - oy
-        local title = d.title ~= "" and d.title or "mpv"
-        local pretty = d.pretty_title
-        local f_title = f_mono("Medium", 10.4 * sc)
-        local ty_main = pretty and (ty0_t + 8.5 * sc) or (ty0_t + tr.h * 0.5)
-        local raw_tw = gfx.measure_text(title, f_title)
-        local limit = raw_tw > tr.w and tr.w or nil
-        gfx.draw_text(cr, title, tx, ty_main, f_title, c.fg, vis, limit, "left")
-        if pretty then
-            local f_pretty = f_sans("Medium", 9.8 * sc)
-            local pw = gfx.measure_text(pretty, f_pretty)
-            local plim = pw > tr.w and tr.w or nil
-            gfx.draw_text(cr, pretty, tx, ty0_t + 23.0 * sc, f_pretty, c.fg_muted, vis, plim, "left")
+        -- Monospace Time + stacked Ends HH:MM underneath
+        local hb_time = layout.hitboxes.time
+        local tx0, ty0 = hb_time.x - ox, (hb_time.y + y_offset) - oy
+        if ui.hovered_id == "time" then
+            gfx.rounded_rect(cr, tx0, ty0, hb_time.w, hb_time.h, br)
+            gfx.set_color(cr, c.bg_btn, v)
+            cairo.cairo_fill(cr)
         end
-    end
+        local display_cur = (ui.dragging == "seek" and ui.drag_seek_pct) and (ui.drag_seek_pct * d.duration) or d.time_pos
+        local t_cur = gfx.format_time(display_cur)
+        local t_right = d.show_remaining
+            and gfx.format_time(-math.max(0, d.duration - d.time_pos))
+            or gfx.format_time(d.duration)
+        local end_str = format_end_time(d)
+        local f_time = f_mono("Medium", 11.2 * sc)
+        local ty_main = end_str and (ty0 + 8.5 * sc) or (ty0 + hb_time.h * 0.5)
+        local tw1 = gfx.draw_text(cr, t_cur, tx0 + 6 * sc, ty_main, f_time, c.fg, v, nil, "left", true)
+        gfx.draw_text(cr, " / " .. t_right, tx0 + 6 * sc + tw1, ty_main, f_time, c.fg_muted, v, nil, "left", true)
+        if end_str then
+            gfx.draw_text(cr, end_str, tx0 + 6 * sc, ty0 + 23.0 * sc, f_mono("Medium", 9.0 * sc), c.accent, 0.92 * v, nil, "left", true)
+        end
 
-    -- Mute box button
-    local hb_mute = layout.hitboxes.mute
-    local mx0, my0 = hb_mute.x - ox, (hb_mute.y + y_offset) - oy
-    draw_box_btn(cr, mx0, my0, hb_mute.w, hb_mute.h, br, ui.hovered_id == "mute" and "hover" or "idle", vis)
-    gfx.icon_volume(
-        cr,
-        mx0 + hb_mute.w * 0.5,
-        my0 + hb_mute.h * 0.5,
-        12.5 * sc,
-        d.volume,
-        d.mute,
-        c.fg,
-        c.tones.red.bg,
-        vis
-    )
+        -- Stateful Undo / Redo seek history buttons (dimmed when stack is empty)
+        for _, spec in ipairs({ { layout.hitboxes.undo, -1, d.can_undo }, { layout.hitboxes.redo, 1, d.can_redo } }) do
+            local hb, dir, enabled = spec[1], spec[2], spec[3]
+            local ux, uy = hb.x - ox, (hb.y + y_offset) - oy
+            local u_sc = begin_press_scale(cr, ui, hb.id, ux + hb.w * 0.5, uy + hb.h * 0.5)
+            local mode = (enabled and ui.hovered_id == hb.id) and "hover" or "idle"
+            draw_box_btn(cr, ux, uy, hb.w, hb.h, br, mode, enabled and v or (0.55 * v))
+            gfx.icon_undo_redo(cr, ux + hb.w * 0.5, uy + hb.h * 0.5, 13.0 * sc, dir, enabled and c.fg or c.fg_muted, (enabled and 1.0 or 0.40) * v)
+            if u_sc then cairo.cairo_restore(cr) end
+        end
 
-    -- Clean white inline volume bar
-    local hb_vs = layout.hitboxes.vol_slider
-    local vsx = hb_vs.x - ox + 4 * sc
-    local vsy = (hb_vs.y + y_offset) - oy + hb_vs.h * 0.5
-    local vsw = hb_vs.w - 8 * sc
-    local vth = gfx.lerp(3.0 * sc, 4.4 * sc, ui.vol_hover)
-    local vpct = d.mute and 0 or gfx.clamp(d.volume / math.max(100, d.volume_max), 0, 1)
+        -- Dedicated [i] info glyph button (hover always opens full media/telemetry card)
+        local hb_info = layout.hitboxes.info
+        if hb_info then
+            local ix, iy = hb_info.x - ox, (hb_info.y + y_offset) - oy
+            local info_hov = (ui.hovered_id == "info")
+            draw_box_btn(cr, ix, iy, hb_info.w, hb_info.h, br, info_hov and "active" or "idle", v)
+            gfx.icon_info(
+                cr,
+                ix + hb_info.w * 0.5,
+                iy + hb_info.h * 0.5,
+                13.5 * sc,
+                info_hov and c.accent or c.fg_muted,
+                v
+            )
+        end
 
-    gfx.rounded_rect(cr, vsx, vsy - vth * 0.5, vsw, vth, vth * 0.5)
-    gfx.set_color(cr, c.track, vis)
-    cairo.cairo_fill(cr)
-    if vpct > 0.005 then
-        gfx.rounded_rect(cr, vsx, vsy - vth * 0.5, math.max(vth, vsw * vpct), vth, vth * 0.5)
-        gfx.set_color(cr, c.fg, vis)
+        -- Stacked original filename + parsed pretty title underneath (aligned with Time / Ends)
+        local tr = layout.title_rect
+        if tr and tr.w >= 24 * sc then
+            local tx = tr.x - ox
+            local ty0_t = (tr.y + y_offset) - oy
+            local title = d.title ~= "" and d.title or "mpv"
+            local pretty = d.pretty_title
+            local f_title = f_mono("Medium", 10.4 * sc)
+            local ty_main_t = pretty and (ty0_t + 8.5 * sc) or (ty0_t + tr.h * 0.5)
+            gfx.draw_text(cr, title, tx, ty_main_t, f_title, c.fg, v, tr.w, "left")
+            if pretty then
+                gfx.draw_text(cr, pretty, tx, ty0_t + 23.0 * sc, f_sans("Medium", 9.8 * sc), c.fg_muted, v, tr.w, "left")
+            end
+        end
+
+        -- Mute box button
+        local hb_mute = layout.hitboxes.mute
+        local mx0, my0 = hb_mute.x - ox, (hb_mute.y + y_offset) - oy
+        local m_sc = begin_press_scale(cr, ui, "mute", mx0 + hb_mute.w * 0.5, my0 + hb_mute.h * 0.5)
+        draw_box_btn(cr, mx0, my0, hb_mute.w, hb_mute.h, br, ui.hovered_id == "mute" and "hover" or "idle", v)
+        gfx.icon_volume(
+            cr,
+            mx0 + hb_mute.w * 0.5,
+            my0 + hb_mute.h * 0.5,
+            12.5 * sc,
+            d.volume,
+            d.mute,
+            c.fg,
+            c.tones.red.bg,
+            v
+        )
+        if m_sc then cairo.cairo_restore(cr) end
+
+        -- Clean white inline volume bar
+        local hb_vs = layout.hitboxes.vol_slider
+        local vsx = hb_vs.x - ox + 4 * sc
+        local vsy = (hb_vs.y + y_offset) - oy + hb_vs.h * 0.5
+        local vsw = hb_vs.w - 8 * sc
+        local vth = gfx.lerp(3.0 * sc, 4.4 * sc, ui.vol_hover)
+        local vpct = d.mute and 0 or gfx.clamp(d.volume / math.max(100, d.volume_max), 0, 1)
+
+        gfx.rounded_rect(cr, vsx, vsy - vth * 0.5, vsw, vth, vth * 0.5)
+        gfx.set_color(cr, c.track, v)
         cairo.cairo_fill(cr)
+        if vpct > 0.005 then
+            gfx.rounded_rect(cr, vsx, vsy - vth * 0.5, math.max(vth, vsw * vpct), vth, vth * 0.5)
+            gfx.set_color(cr, c.fg, v)
+            cairo.cairo_fill(cr)
+        end
+        cairo.cairo_new_path(cr)
+        cairo.cairo_arc(cr, vsx + vsw * vpct, vsy, gfx.lerp(4.4 * sc, 5.8 * sc, ui.vol_hover), 0, 2 * gfx.PI)
+        gfx.set_color(cr, c.fg, v)
+        cairo.cairo_fill(cr)
+
+        -- Boxed buttons: Audio, Subtitles, Speed, More, Fullscreen
+        local f_tag = f_mono("Bold", 10.6 * sc)
+
+        -- Audio (headphones icon + label)
+        local hb_aud = layout.hitboxes.aud
+        local ax, ay = hb_aud.x - ox, (hb_aud.y + y_offset) - oy
+        local a_sc = begin_press_scale(cr, ui, "aud", ax + hb_aud.w * 0.5, ay + hb_aud.h * 0.5)
+        local aud_open = (ui.active_picker == "audio")
+        local aud_mode = aud_open and "open" or (ui.hovered_id == "aud" and "hover" or "idle")
+        draw_box_btn(cr, ax, ay, hb_aud.w, hb_aud.h, br, aud_mode, v)
+        local aud_fg = aud_open and c.ink or (d.aud_label ~= "OFF" and c.fg or c.fg_muted)
+        gfx.icon_headphones(cr, ax + 13 * sc, ay + hb_aud.h * 0.5, 11.5 * sc, aud_fg, v)
+        gfx.draw_text(cr, d.aud_label, ax + 23 * sc, ay + hb_aud.h * 0.5, f_tag, aud_fg, v, hb_aud.w - 26 * sc, "left")
+        if a_sc then cairo.cairo_restore(cr) end
+
+        -- Subtitles (CC icon + label)
+        local hb_sub = layout.hitboxes.sub
+        local sx, sy = hb_sub.x - ox, (hb_sub.y + y_offset) - oy
+        local s_sc = begin_press_scale(cr, ui, "sub", sx + hb_sub.w * 0.5, sy + hb_sub.h * 0.5)
+        local sub_open = (ui.active_picker == "subtitles")
+        local sub_mode = sub_open and "open" or (ui.hovered_id == "sub" and "hover" or (d.sub_dual and "active" or "idle"))
+        draw_box_btn(cr, sx, sy, hb_sub.w, hb_sub.h, br, sub_mode, v)
+        local sub_fg = sub_open and c.ink or (d.sub_label ~= "OFF" and c.fg or c.fg_muted)
+        gfx.icon_captions(cr, sx + 14 * sc, sy + hb_sub.h * 0.5, 12.0 * sc, sub_fg, v)
+        gfx.draw_text(cr, d.sub_label, sx + 25 * sc, sy + hb_sub.h * 0.5, f_tag, sub_fg, v, hb_sub.w - 28 * sc, "left")
+        if s_sc then cairo.cairo_restore(cr) end
+
+        -- Speed
+        local hb_spd = layout.hitboxes.speed
+        local spx, spy = hb_spd.x - ox, (hb_spd.y + y_offset) - oy
+        local sp_sc = begin_press_scale(cr, ui, "speed", spx + hb_spd.w * 0.5, spy + hb_spd.h * 0.5)
+        local spd_open = (ui.active_picker == "speed")
+        local spd_changed = math.abs(d.speed - 1.0) > 0.01
+        local spd_mode = spd_open and "open" or (ui.hovered_id == "speed" and "hover" or (spd_changed and "active" or "idle"))
+        draw_box_btn(cr, spx, spy, hb_spd.w, hb_spd.h, br, spd_mode, v)
+        gfx.draw_text(
+            cr,
+            gfx.format_num(d.speed) .. "x",
+            spx + hb_spd.w * 0.5,
+            spy + hb_spd.h * 0.5,
+            f_tag,
+            spd_open and c.ink or c.fg,
+            v,
+            hb_spd.w - 6,
+            "center"
+        )
+        if sp_sc then cairo.cairo_restore(cr) end
+
+        -- More (...)
+        local hb_more = layout.hitboxes.more
+        local mmx, mmy = hb_more.x - ox, (hb_more.y + y_offset) - oy
+        local mr_sc = begin_press_scale(cr, ui, "more", mmx + hb_more.w * 0.5, mmy + hb_more.h * 0.5)
+        local more_open = (ui.active_picker == "more")
+        draw_box_btn(cr, mmx, mmy, hb_more.w, hb_more.h, br, more_open and "open" or (ui.hovered_id == "more" and "hover" or "idle"), v)
+        gfx.icon_more(cr, mmx + hb_more.w * 0.5, mmy + hb_more.h * 0.5, 12.5 * sc, more_open and c.ink or c.fg, v)
+        if mr_sc then cairo.cairo_restore(cr) end
+
+        -- Fullscreen
+        local hb_fs = layout.hitboxes.fs
+        local fx_x, fx_y = hb_fs.x - ox, (hb_fs.y + y_offset) - oy
+        local f_sc = begin_press_scale(cr, ui, "fs", fx_x + hb_fs.w * 0.5, fx_y + hb_fs.h * 0.5)
+        draw_box_btn(cr, fx_x, fx_y, hb_fs.w, hb_fs.h, br, ui.hovered_id == "fs" and "hover" or "idle", v)
+        gfx.icon_fullscreen(cr, fx_x + hb_fs.w * 0.5, fx_y + hb_fs.h * 0.5, 12.0 * sc, d.fullscreen, c.fg, v)
+        if f_sc then cairo.cairo_restore(cr) end
     end
-    cairo.cairo_new_path(cr)
-    cairo.cairo_arc(cr, vsx + vsw * vpct, vsy, gfx.lerp(4.4 * sc, 5.8 * sc, ui.vol_hover), 0, 2 * gfx.PI)
-    gfx.set_color(cr, c.fg, vis)
-    cairo.cairo_fill(cr)
 
-    -- Boxed buttons: Audio, Subtitles, Speed, More, Fullscreen
-    local f_tag = f_mono("Bold", 10.6 * sc)
-
-    -- Audio (headphones icon + label)
-    local hb_aud = layout.hitboxes.aud
-    local ax, ay = hb_aud.x - ox, (hb_aud.y + y_offset) - oy
-    local aud_open = (ui.active_picker == "audio")
-    local aud_mode = aud_open and "open" or (ui.hovered_id == "aud" and "hover" or "idle")
-    draw_box_btn(cr, ax, ay, hb_aud.w, hb_aud.h, br, aud_mode, vis)
-    local aud_fg = aud_open and c.ink or (d.aud_label ~= "OFF" and c.fg or c.fg_muted)
-    gfx.icon_headphones(cr, ax + 13 * sc, ay + hb_aud.h * 0.5, 11.5 * sc, aud_fg, vis)
-    gfx.draw_text(cr, d.aud_label, ax + 23 * sc, ay + hb_aud.h * 0.5, f_tag, aud_fg, vis, hb_aud.w - 26 * sc, "left")
-
-    -- Subtitles (CC icon + label)
-    local hb_sub = layout.hitboxes.sub
-    local sx, sy = hb_sub.x - ox, (hb_sub.y + y_offset) - oy
-    local sub_open = (ui.active_picker == "subtitles")
-    local sub_mode = sub_open and "open" or (ui.hovered_id == "sub" and "hover" or (d.sub_dual and "active" or "idle"))
-    draw_box_btn(cr, sx, sy, hb_sub.w, hb_sub.h, br, sub_mode, vis)
-    local sub_fg = sub_open and c.ink or (d.sub_label ~= "OFF" and c.fg or c.fg_muted)
-    gfx.icon_captions(cr, sx + 14 * sc, sy + hb_sub.h * 0.5, 12.0 * sc, sub_fg, vis)
-    gfx.draw_text(cr, d.sub_label, sx + 25 * sc, sy + hb_sub.h * 0.5, f_tag, sub_fg, vis, hb_sub.w - 28 * sc, "left")
-
-    -- Speed
-    local hb_spd = layout.hitboxes.speed
-    local spx, spy = hb_spd.x - ox, (hb_spd.y + y_offset) - oy
-    local spd_open = (ui.active_picker == "speed")
-    local spd_changed = math.abs(d.speed - 1.0) > 0.01
-    local spd_mode = spd_open and "open" or (ui.hovered_id == "speed" and "hover" or (spd_changed and "active" or "idle"))
-    draw_box_btn(cr, spx, spy, hb_spd.w, hb_spd.h, br, spd_mode, vis)
-    gfx.draw_text(
-        cr,
-        gfx.format_num(d.speed) .. "x",
-        spx + hb_spd.w * 0.5,
-        spy + hb_spd.h * 0.5,
-        f_tag,
-        spd_open and c.ink or c.fg,
-        vis,
-        hb_spd.w - 6,
-        "center"
-    )
-
-    -- More (...)
-    local hb_more = layout.hitboxes.more
-    local mmx, mmy = hb_more.x - ox, (hb_more.y + y_offset) - oy
-    local more_open = (ui.active_picker == "more")
-    draw_box_btn(cr, mmx, mmy, hb_more.w, hb_more.h, br, more_open and "open" or (ui.hovered_id == "more" and "hover" or "idle"), vis)
-    gfx.icon_more(cr, mmx + hb_more.w * 0.5, mmy + hb_more.h * 0.5, 12.5 * sc, more_open and c.ink or c.fg, vis)
-
-    -- Fullscreen
-    local hb_fs = layout.hitboxes.fs
-    local fx, fy = hb_fs.x - ox, (hb_fs.y + y_offset) - oy
-    draw_box_btn(cr, fx, fy, hb_fs.w, hb_fs.h, br, ui.hovered_id == "fs" and "hover" or "idle", vis)
-    gfx.icon_fullscreen(cr, fx + hb_fs.w * 0.5, fy + hb_fs.h * 0.5, 12.0 * sc, d.fullscreen, c.fg, vis)
-
+    cairo.cairo_restore(cr)
     gfx.commit_canvas(canvas, ox, oy)
 end
 
@@ -500,23 +539,34 @@ function M.draw_info_tooltip(canvas, layout, d, vis, dock_y_offset)
     local pad = 2
 
     local cr = gfx.ensure_canvas(canvas, card_w + pad * 2, card_h + pad * 2)
-    draw_panel(cr, pad, pad, card_w, card_h, math.floor(4 * sc + 0.5), vis)
+    local e = ease_out_cubic(vis)
+    local slide = (1.0 - e) * 10.0 * sc
+    local draw_a = gfx.clamp(vis * 1.4, 0, 1)
+
+    cairo.cairo_save(cr)
+    if e < 0.995 then
+        local ps = gfx.lerp(0.96, 1.0, e)
+        local cx, cy = pad + card_w * 0.5, pad + card_h
+        cairo.cairo_translate(cr, cx, cy)
+        cairo.cairo_scale(cr, ps, ps)
+        cairo.cairo_translate(cr, -cx, -cy)
+    end
+
+    draw_panel(cr, pad, pad, card_w, card_h, math.floor(4 * sc + 0.5), draw_a)
 
     -- Signature 3px Signal-Orange left stripe
     cairo.cairo_rectangle(cr, pad, pad, 3 * sc, card_h)
-    gfx.set_color(cr, c.accent, vis)
+    gfx.set_color(cr, c.accent, draw_a)
     cairo.cairo_fill(cr)
 
     -- Row 1: Full untruncated original filename + parsed pretty title underneath
     local max_tw = card_w - pad_l - pad_r
     local title_y = pad + 11 * sc + title_h * 0.5
-    local title_limit = raw_tw > max_tw and max_tw or nil
-    gfx.draw_text(cr, info.title, pad + pad_l, title_y, f_title, c.fg, vis, title_limit, "left")
+    gfx.draw_text(cr, info.title, pad + pad_l, title_y, f_title, c.fg, draw_a, max_tw, "left")
 
     if info.pretty_title then
         local py = pad + 11 * sc + title_h + 4 * sc + pretty_h * 0.5
-        local plim = pretty_w > max_tw and max_tw or nil
-        gfx.draw_text(cr, info.pretty_title, pad + pad_l, py, f_pretty, c.fg_muted, vis, plim, "left")
+        gfx.draw_text(cr, info.pretty_title, pad + pad_l, py, f_pretty, c.fg_muted, draw_a, max_tw, "left")
     end
 
     -- Row 2: Resolution badge + Ends HH:MM + Remaining
@@ -526,49 +576,49 @@ function M.draw_info_tooltip(canvas, layout, d, vis, dock_y_offset)
         if info.badge ~= "" then
             local bh = 16 * sc
             gfx.rounded_rect(cr, cx, cy - bh * 0.5, badge_w, bh, 2.5 * sc)
-            gfx.set_color(cr, c.bg_btn, vis)
+            gfx.set_color(cr, c.bg_btn, draw_a)
             cairo.cairo_fill(cr)
             gfx.rounded_rect(cr, cx + 0.5, cy - bh * 0.5 + 0.5, badge_w - 1, bh - 1, 2.5 * sc)
-            gfx.set_color(cr, c.border_btn, vis)
+            gfx.set_color(cr, c.border_btn, draw_a)
             cairo.cairo_set_line_width(cr, 1.0)
             cairo.cairo_stroke(cr)
-            gfx.draw_text(cr, info.badge, cx + badge_w * 0.5, cy, f_badge, c.fg, vis, nil, "center")
+            gfx.draw_text(cr, info.badge, cx + badge_w * 0.5, cy, f_badge, c.fg, draw_a, nil, "center")
             cx = cx + badge_w + 10 * sc
         end
         if info.ends then
-            gfx.draw_text(cr, info.ends, cx, cy, f_badge, c.accent, vis, nil, "left", true)
+            gfx.draw_text(cr, info.ends, cx, cy, f_badge, c.accent, draw_a, nil, "left", true)
             cx = cx + end_w + 10 * sc
         end
         if rem_str then
-            gfx.draw_text(cr, rem_str, cx, cy, f_badge, c.fg_muted, vis, nil, "left", true)
+            gfx.draw_text(cr, rem_str, cx, cy, f_badge, c.fg_muted, draw_a, nil, "left", true)
         end
     end
 
-    -- Hairline divider + aligned monospace telemetry rows
+    -- Hairline divider + staggered monospace telemetry rows
     if #info.rows > 0 then
         local div_y = pad + header_h + 0.5
         cairo.cairo_new_path(cr)
         cairo.cairo_move_to(cr, pad + 3 * sc, div_y)
         cairo.cairo_line_to(cr, pad + card_w - 1, div_y)
-        gfx.set_color(cr, c.border, vis)
+        gfx.set_color(cr, c.border, draw_a)
         cairo.cairo_set_line_width(cr, 1.0)
         cairo.cairo_stroke(cr)
 
         local val_max_w = card_w - pad_l - pad_r - key_col_w
         local ry = pad + header_h + 7 * sc + row_h * 0.5
         for _, r in ipairs(info.rows) do
-            gfx.draw_text(cr, r.label, pad + pad_l, ry, f_key, c.fg_muted, vis, nil, "left")
+            gfx.draw_text(cr, r.label, pad + pad_l, ry, f_key, c.fg_muted, draw_a, nil, "left")
             local vcol = r.tone == "warn" and c.tones.amber.fg or c.fg
-            local vw = gfx.measure_text(r.value, f_val, nil, true)
-            local vlim = vw > val_max_w and val_max_w or nil
-            gfx.draw_text(cr, r.value, pad + pad_l + key_col_w, ry, f_val, vcol, vis, vlim, "left", true)
+            gfx.draw_text(cr, r.value, pad + pad_l + key_col_w, ry, f_val, vcol, draw_a, val_max_w, "left", true)
             ry = ry + row_h
         end
     end
 
+    cairo.cairo_restore(cr)
+
     -- Anchor cleanly above the [i] glyph (left-aligned with it, clamped inside window)
     local tx = gfx.clamp(hb.x - pad, 10, d.osd_w - card_w - pad * 2 - 10)
-    local ty = layout.dock.y + dock_y_offset - card_h - 8 * sc - pad
+    local ty = layout.dock.y + dock_y_offset - card_h - 8 * sc - pad + slide
     gfx.commit_canvas(canvas, tx, ty)
 end
 
@@ -709,7 +759,8 @@ function M.draw_picker(canvas, pst, vis)
     local c = M.style.colors
     local r = pst.rect
     local sc = r.sc or 1.0
-    local slide = (1.0 - vis) * 6.0 * sc
+    local pe = ease_out_cubic(vis)
+    local slide = (1.0 - pe) * 10.0 * sc
     local pad = 2
 
     local ox = r.x - pad
@@ -718,7 +769,16 @@ function M.draw_picker(canvas, pst, vis)
     local br = math.floor(3 * sc + 0.5)
 
     local cr = gfx.ensure_canvas(canvas, r.w + pad * 2, r.h + pad * 2)
-    draw_panel(cr, lx0, ly0, r.w, r.h, r.r, vis)
+    local draw_a = gfx.clamp(vis * 1.4, 0, 1)
+    cairo.cairo_save(cr)
+    if pe < 0.995 then
+        local ps = gfx.lerp(0.96, 1.0, pe)
+        local cx, cy = lx0 + r.w * 0.5, ly0 + r.h
+        cairo.cairo_translate(cr, cx, cy)
+        cairo.cairo_scale(cr, ps, ps)
+        cairo.cairo_translate(cr, -cx, -cy)
+    end
+    draw_panel(cr, lx0, ly0, r.w, r.h, r.r, draw_a)
 
     local data = pst.data
     local header_h = math.floor(34 * sc + 0.5)
@@ -947,6 +1007,7 @@ function M.draw_picker(canvas, pst, vis)
         end
     end
 
+    cairo.cairo_restore(cr)
     gfx.commit_canvas(canvas, ox, oy)
 end
 

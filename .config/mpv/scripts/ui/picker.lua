@@ -110,6 +110,9 @@ local function load_provider(id, provider, anchor_rect)
     st.hovered_row = nil
     st.hovered_action = nil
     st.hovered_footer = nil
+    st.row_rects = {}
+    st.action_rects = {}
+    st.footer_rects = {}
     st.scroll = 0
     st.target_scroll = 0
     st.data = provider()
@@ -203,6 +206,9 @@ end
 function M.refresh()
     if not st.open or not st.provider then return end
     st.data = st.provider()
+    st.row_rects = {}
+    st.action_rects = {}
+    st.footer_rects = {}
     relayout()
     notify()
 end
@@ -375,9 +381,10 @@ end
 
 function M.update(dt)
     local prev_v = st.vis
-    st.vis = gfx.lerp(st.vis, st.target_vis, 1.0 - math.exp(-16.0 * dt))
-    if math.abs(st.vis - st.target_vis) < 0.003 then
-        st.vis = st.target_vis
+    if st.target_vis > st.vis then
+        st.vis = math.min(st.target_vis, st.vis + (dt / 0.21))
+    elseif st.target_vis < st.vis then
+        st.vis = math.max(st.target_vis, st.vis - (dt / 0.14))
     end
 
     local prev_s = st.scroll
@@ -398,6 +405,9 @@ function M.render()
     if st.vis <= 0.005 or not st.data then
         gfx.hide_canvas(canvas)
         st.dirty = false
+        return
+    end
+    if not st.dirty then
         return
     end
 

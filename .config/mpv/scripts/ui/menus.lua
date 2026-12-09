@@ -71,35 +71,31 @@ function M.subtitles()
         items = items,
         footer_rows = {
             {
-                { id = "scale_dn", label = "−", weight = 0.55, on_click = function() state.step_sub_scale(-0.05) end },
+                { label = "−", weight = 0.55, on_click = function() state.step_sub_scale(-0.05) end },
                 {
-                    id = "scale_val",
                     label = "Size " .. scale_pct .. "%",
                     weight = 1.6,
                     active = scale_pct ~= 100,
                     on_click = function() state.reset_sub_scale() end,
                 },
-                { id = "scale_up", label = "+", weight = 0.55, gap_after = 10, on_click = function() state.step_sub_scale(0.05) end },
-                { id = "delay_dn", label = "−", weight = 0.55, on_click = function() state.step_sub_delay(-0.1) end },
+                { label = "+", weight = 0.55, gap_after = 10, on_click = function() state.step_sub_scale(0.05) end },
+                { label = "−", weight = 0.55, on_click = function() state.step_sub_delay(-0.1) end },
                 {
-                    id = "delay_val",
                     label = "Sync " .. delay_str,
                     weight = 1.6,
                     active = math.abs(d.sub_delay) >= 0.05,
                     on_click = function() state.reset_sub_delay() end,
                 },
-                { id = "delay_up", label = "+", weight = 0.55, on_click = function() state.step_sub_delay(0.1) end },
+                { label = "+", weight = 0.55, on_click = function() state.step_sub_delay(0.1) end },
             },
             {
                 {
-                    id = "swap",
                     label = "Swap 1°↔2°",
                     weight = 1.25,
                     disabled = (not cur_p and not cur_s),
                     on_click = state.swap_subs,
                 },
                 {
-                    id = "sec_ass",
                     label = sec_ass_full and "2° ASS: On" or "2° ASS: Strip",
                     weight = 1.3,
                     active = sec_ass_full,
@@ -107,7 +103,6 @@ function M.subtitles()
                     on_click = state.toggle_sec_ass,
                 },
                 {
-                    id = "sec_pos",
                     label = sec_bottom and "2° Bot" or "2° Top",
                     weight = 0.9,
                     active = sec_bottom,
@@ -115,7 +110,6 @@ function M.subtitles()
                     on_click = state.toggle_sec_pos,
                 },
                 {
-                    id = "off",
                     label = "Off",
                     weight = 0.65,
                     disabled = (not cur_p and not cur_s),
@@ -173,14 +167,12 @@ function M.audio()
         footer_rows = {
             {
                 {
-                    id = "mute",
                     label = d.mute and "Unmute" or "Mute",
                     active = d.mute,
                     tone = "red",
                     on_click = state.toggle_mute,
                 },
                 {
-                    id = "off",
                     label = "Disable Audio",
                     disabled = not cur_a,
                     on_click = state.disable_audio,
@@ -214,14 +206,13 @@ function M.speed()
         items = items,
         footer_rows = {
             {
-                { id = "slower", label = "−0.1x", on_click = function() state.step_speed(-0.1) end },
+                { label = "−0.1x", on_click = function() state.step_speed(-0.1) end },
                 {
-                    id = "reset",
                     label = "1.0x",
                     active = math.abs(d.speed - 1.0) < 0.015,
                     on_click = function() state.set_speed(1.0) end,
                 },
-                { id = "faster", label = "+0.1x", on_click = function() state.step_speed(0.1) end },
+                { label = "+0.1x", on_click = function() state.step_speed(0.1) end },
             },
         },
     }
@@ -246,7 +237,7 @@ function M.chapters(go_back)
     local footer_rows = nil
     if go_back then
         footer_rows = {
-            { { id = "back", label = "← Back to Tools", on_click = go_back } },
+            { { label = "← Back to Tools", on_click = go_back } },
         }
     end
 

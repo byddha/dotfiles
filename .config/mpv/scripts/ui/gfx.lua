@@ -322,25 +322,36 @@ end
 -- Procedural Vector Icons (theme-color agnostic)
 -- =========================================================================
 
-function M.icon_play(cr, cx, cy, s, color, alpha)
+-- Smooth vector morph: morph = 0.0 (pause bars) -> 1.0 (play triangle)
+function M.icon_play_pause(cr, cx, cy, s, morph, color, alpha)
+    local t = M.clamp(morph or 0, 0, 1)
     M.set_color(cr, color, alpha)
-    cairo.cairo_new_path(cr)
-    cairo.cairo_move_to(cr, cx - s * 0.34, cy - s * 0.48)
-    cairo.cairo_line_to(cr, cx + s * 0.48, cy)
-    cairo.cairo_line_to(cr, cx - s * 0.34, cy + s * 0.48)
-    cairo.cairo_close_path(cr)
-    cairo.cairo_set_line_join(cr, cairo.CAIRO_LINE_JOIN_ROUND)
-    cairo.cairo_set_line_width(cr, s * 0.12)
-    cairo.cairo_fill_preserve(cr)
-    cairo.cairo_stroke(cr)
-end
+    local ox = cx + t * s * 0.06
+    local h = s * 0.45
 
-function M.icon_pause(cr, cx, cy, s, color, alpha)
-    M.set_color(cr, color, alpha)
-    local bw, bh, gap = s * 0.25, s * 0.90, s * 0.14
-    M.rounded_rect(cr, cx - gap - bw, cy - bh * 0.5, bw, bh, bw * 0.45)
+    -- Left bar -> left trapezoid half of play triangle
+    local lx0 = ox - s * 0.36
+    local lx1 = M.lerp(ox - s * 0.10, ox + s * 0.06, t)
+    local ly1 = M.lerp(h, h * 0.50, t)
+    cairo.cairo_new_path(cr)
+    cairo.cairo_move_to(cr, lx0, cy - h)
+    cairo.cairo_line_to(cr, lx1, cy - ly1)
+    cairo.cairo_line_to(cr, lx1, cy + ly1)
+    cairo.cairo_line_to(cr, lx0, cy + h)
+    cairo.cairo_close_path(cr)
     cairo.cairo_fill(cr)
-    M.rounded_rect(cr, cx + gap, cy - bh * 0.5, bw, bh, bw * 0.45)
+
+    -- Right bar -> right nose half of play triangle (tiny overlap near t=1 avoids seam)
+    local rx0 = M.lerp(ox + s * 0.10, ox + s * 0.04, t)
+    local rx1 = M.lerp(ox + s * 0.36, ox + s * 0.48, t)
+    local ry0 = M.lerp(h, h * 0.51, t)
+    local ry1 = M.lerp(h, 0.0, t)
+    cairo.cairo_new_path(cr)
+    cairo.cairo_move_to(cr, rx0, cy - ry0)
+    cairo.cairo_line_to(cr, rx1, cy - ry1)
+    cairo.cairo_line_to(cr, rx1, cy + ry1)
+    cairo.cairo_line_to(cr, rx0, cy + ry0)
+    cairo.cairo_close_path(cr)
     cairo.cairo_fill(cr)
 end
 
