@@ -35,6 +35,19 @@ local function notify(text)
     end
 end
 
+local function has_pending_undo()
+    if not pending_origin then
+        return false
+    end
+    local cur = mp.get_property_number("time-pos")
+    return cur ~= nil and math.abs(cur - pending_origin) >= CONFIG.min_seek_delta
+end
+
+local function sync_state()
+    mp.set_property_bool("user-data/undo-redo/can-undo", #history > 0 or has_pending_undo())
+    mp.set_property_bool("user-data/undo-redo/can-redo", #redo_stack > 0)
+end
+
 local function reset()
     debounce_timer = cancel_timer(debounce_timer)
     ignore_failsafe = cancel_timer(ignore_failsafe)
@@ -44,6 +57,7 @@ local function reset()
     is_seeking = false
     pending_origin = nil
     ignore_next_seek = false
+    sync_state()
 end
 
 local function push_history(pos)
@@ -54,7 +68,7 @@ local function push_history(pos)
 end
 
 local function commit_pending_seek()
-    debounce_timer = nil
+    debounce_timer = cancel_timer(debounce_timer)
     local origin = pending_origin
     pending_origin = nil
 
@@ -66,6 +80,7 @@ local function commit_pending_seek()
     if cur then
         last_pos = cur
     end
+    sync_state()
 end
 
 local function jump_to(target)
@@ -86,14 +101,19 @@ local function undo()
         return
     end
 
-    if pending_origin then
+    if has_pending_undo() then
         debounce_timer = cancel_timer(debounce_timer)
         local target = pending_origin
         pending_origin = nil
         redo_stack[#redo_stack + 1] = cur
+        sync_state()
         jump_to(target)
         notify("Undo")
         return
+    elseif pending_origin then
+        debounce_timer = cancel_timer(debounce_timer)
+        pending_origin = nil
+        sync_state()
     end
 
     if #history == 0 then
@@ -103,6 +123,7 @@ local function undo()
 
     local target = table.remove(history)
     redo_stack[#redo_stack + 1] = cur
+    sync_state()
     jump_to(target)
     notify("Undo")
 end
@@ -124,16 +145,21 @@ local function redo()
 
     local target = table.remove(redo_stack)
     push_history(cur)
+    sync_state()
     jump_to(target)
     notify("Redo")
 end
 
 mp.observe_property("seeking", "bool", function(_, value)
     is_seeking = value or false
-    if not is_seeking and not debounce_timer and not ignore_next_seek then
-        local cur = mp.get_property_number("time-pos")
-        if cur then
-            last_pos = cur
+    if not is_seeking then
+        if not debounce_timer and not ignore_next_seek then
+            local cur = mp.get_property_number("time-pos")
+            if cur then
+                last_pos = cur
+            end
+        elseif pending_origin then
+            sync_state()
         end
     end
 end)
@@ -153,6 +179,7 @@ mp.register_event("seek", function()
 
     if not pending_origin and last_pos then
         pending_origin = last_pos
+        sync_state()
     end
 
     debounce_timer = cancel_timer(debounce_timer)
@@ -166,5 +193,6 @@ end)
 
 mp.register_event("end-file", reset)
 
+sync_state()
 mp.add_key_binding("ctrl+z", "undo", undo)
 mp.add_key_binding("ctrl+y", "redo", redo)

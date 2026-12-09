@@ -1,6 +1,7 @@
 -- Chapter auto-skip (OP/ED/Preview with countdown) and fast async FFmpeg silence skip.
 
 local mp = require("mp")
+local utils = require("mp.utils")
 
 local CONFIG = {
     -- Enable automatic chapter skipping on startup
@@ -173,6 +174,7 @@ end
 
 local function toggle_autoskip()
     autoskip_enabled = not autoskip_enabled
+    mp.set_property_bool("user-data/smart-skip/autoskip", autoskip_enabled)
     if not autoskip_enabled then
         cancel_countdown(false)
     end
@@ -188,25 +190,30 @@ local function get_local_path()
     if not path or path:find("://") then
         return nil
     end
-    if path:sub(1, 1) == "/" then
-        return path
-    end
     local wd = mp.get_property("working-directory")
-    return wd and (wd .. "/" .. path) or path
+    return wd and utils.join_path(wd, path) or path
 end
 
 local function get_audio_stream_index()
     local aid = mp.get_property_number("aid")
+    if not aid then
+        return nil, "Silence skip: no active audio"
+    end
     local idx = 0
     for _, track in ipairs(mp.get_property_native("track-list") or {}) do
-        if track.type == "audio" and not track.external then
-            if aid and track.id == aid then
+        if track.type == "audio" then
+            if track.id == aid then
+                if track.external then
+                    return nil, "Silence skip: external audio unsupported"
+                end
                 return idx
             end
-            idx = idx + 1
+            if not track.external then
+                idx = idx + 1
+            end
         end
     end
-    return 0
+    return nil, "Silence skip: no embedded audio"
 end
 
 local function cancel_silence_skip(notify)
@@ -222,33 +229,21 @@ local function cancel_silence_skip(notify)
     end
 end
 
-local SILENCE_SCAN_CMD = [[
-exec 3< <(ffmpeg -hide_banner -nostats -ss "$1" -t "$2" -i "$3" -vn -sn -dn -map "$4" -af "$5" -f null - 2>&1)
-fpid=$!
-trap 'kill "$fpid" 2>/dev/null' EXIT
-awk -v min="$6" '
-/silence_end:/ {
-    for (i=1; i<=NF; i++) if ($i == "silence_end:" && $(i+1)+0 >= min) {
-        print "end " $(i+1); found=1; exit 0
-    }
-}
-/silence_start:/ {
-    for (i=1; i<=NF; i++) if ($i == "silence_start:" && $(i+1)+0 >= min && !s) s=$(i+1)
-}
-END { if (!found && s) print "start " s }
-' <&3
-]]
-
-local function parse_silence_result(stdout)
-    local kind, val = (stdout or ""):match("(%a+)%s+(%d+%.?%d*)")
-    local t = tonumber(val)
-    if not t then
-        return nil
+local function parse_silence_stderr(stderr)
+    local first_start = nil
+    for line in (stderr or ""):gmatch("[^\r\n]+") do
+        local s_end = tonumber(line:match("silence_end:%s*(%d+%.?%d*)"))
+        if s_end and s_end >= CONFIG.ignore_silence_duration then
+            return math.max(CONFIG.ignore_silence_duration, s_end - CONFIG.silence_preroll)
+        end
+        if not first_start then
+            local s_start = tonumber(line:match("silence_start:%s*(%d+%.?%d*)"))
+            if s_start and s_start >= CONFIG.ignore_silence_duration then
+                first_start = s_start
+            end
+        end
     end
-    if kind == "end" then
-        return math.max(CONFIG.ignore_silence_duration, t - CONFIG.silence_preroll)
-    end
-    return t
+    return first_start
 end
 
 local function start_silence_skip()
@@ -269,6 +264,12 @@ local function start_silence_skip()
         return
     end
 
+    local audio_idx, audio_err = get_audio_stream_index()
+    if not audio_idx then
+        show_osd(audio_err)
+        return
+    end
+
     cancel_countdown(false)
     silence_req_id = silence_req_id + 1
     local req_id = silence_req_id
@@ -278,7 +279,7 @@ local function start_silence_skip()
         scan_window = math.min(scan_window, math.max(1, dur - pos))
     end
 
-    local audio_map = string.format("0:a:%d?", get_audio_stream_index())
+    local audio_map = string.format("0:a:%d", audio_idx)
     local filter = string.format("silencedetect=noise=%sdB:d=%s", CONFIG.silence_audio_level, CONFIG.silence_duration)
 
     mp.add_forced_key_binding("esc", "smart_skip_silence_cancel", function()
@@ -290,15 +291,19 @@ local function start_silence_skip()
     silence_proc = mp.command_native_async({
         name = "subprocess",
         playback_only = true,
-        capture_stdout = true,
+        capture_stderr = true,
         args = {
-            "bash", "-c", SILENCE_SCAN_CMD, "_",
-            string.format("%.3f", pos),
-            string.format("%.3f", scan_window),
-            file,
-            audio_map,
-            filter,
-            tostring(CONFIG.ignore_silence_duration),
+            "ffmpeg",
+            "-hide_banner",
+            "-nostats",
+            "-ss", string.format("%.3f", pos),
+            "-t", string.format("%.3f", scan_window),
+            "-i", file,
+            "-vn", "-sn", "-dn",
+            "-map", audio_map,
+            "-af", filter,
+            "-f", "null",
+            "-",
         },
     }, function(success, result)
         if req_id ~= silence_req_id then
@@ -312,7 +317,7 @@ local function start_silence_skip()
             return
         end
 
-        local offset = parse_silence_result(result.stdout)
+        local offset = parse_silence_stderr(result.stderr)
         if not offset then
             show_osd("No silence found")
             return
@@ -375,7 +380,10 @@ local function cleanup()
     cancel_silence_skip(false)
 end
 
+mp.set_property_bool("user-data/smart-skip/autoskip", autoskip_enabled)
 mp.observe_property("chapter", "number", on_chapter_change)
+mp.observe_property("aid", "string", function() cancel_silence_skip(false) end)
+mp.register_event("seek", function() cancel_silence_skip(false) end)
 mp.register_event("end-file", cleanup)
 
 mp.add_key_binding(">", "smart_next", smart_next)

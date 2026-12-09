@@ -96,7 +96,7 @@ local function start_detect()
     end
 
     local filter_spec = string.format(
-        "@%s:cropdetect=limit=%s:round=%d:reset=0",
+        "@%s:cropdetect=limit=%s:round=%d:reset=0:skip=0",
         FILTER_LABEL,
         CONFIG.detect_limit,
         CONFIG.detect_round
