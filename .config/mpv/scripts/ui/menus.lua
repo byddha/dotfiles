@@ -252,9 +252,73 @@ function M.chapters(go_back)
     }
 end
 
-function M.more(open_chapters)
+function M.picture(go_back)
+    local d = state.data
+    local modified = state.picture_modified()
+
+    local function fmt_int(v)
+        local n = math.floor(v + 0.5)
+        return n == 0 and "0" or string.format("%+d", n)
+    end
+
+    local function fmt_dec(v)
+        if math.abs(v) < 0.005 then return "0.00" end
+        return string.format("%+.2f", v)
+    end
+
+    local function eq_item(label, prop, min_v, max_v, step_v, fmt)
+        local val = d[prop] or 0
+        local changed = math.abs(val) >= 0.005
+        return {
+            label = label,
+            selected = changed,
+            accent = changed and "blue" or nil,
+            keep_open = true,
+            slider = {
+                min = min_v,
+                max = max_v,
+                step = step_v,
+                default = 0,
+                value = val,
+                format = fmt,
+                on_change = function(v) state.set_picture(prop, v) end,
+            },
+        }
+    end
+
+    local footer_row = {}
+    if go_back then
+        footer_row[#footer_row + 1] = { label = "← Back to Tools", weight = 1.3, on_click = go_back }
+    end
+    footer_row[#footer_row + 1] = {
+        label = "Reset All",
+        weight = 1.0,
+        disabled = not modified,
+        tone = "red",
+        on_click = state.reset_picture,
+    }
+
+    return {
+        title = "Picture",
+        hint = "Right-click resets",
+        keep_open = true,
+        width = 330,
+        items = {
+            eq_item("Brightness", "brightness", -100, 100, 2, fmt_int),
+            eq_item("Contrast", "contrast", -100, 100, 2, fmt_int),
+            eq_item("Gamma", "gamma", -100, 100, 2, fmt_int),
+            eq_item("Saturation", "saturation", -100, 100, 2, fmt_int),
+            eq_item("Hue", "hue", -100, 100, 2, fmt_int),
+            eq_item("Sharpen", "sharpen", -1.0, 1.0, 0.05, fmt_dec),
+        },
+        footer_rows = { footer_row },
+    }
+end
+
+function M.more(open_chapters, open_picture)
     local d = state.data
     local ch_count = #d.chapters
+    local pic_mod = state.picture_modified()
     local crop_on = d.video_crop ~= ""
     local aud_delay_ms = math.floor(d.audio_delay * 1000 + 0.5)
     local aud_delay_str = aud_delay_ms == 0 and "0ms" or string.format("%+dms", aud_delay_ms)
@@ -269,6 +333,20 @@ function M.more(open_chapters)
             on_select = function()
                 if ch_count > 0 and open_chapters then
                     open_chapters()
+                end
+            end,
+        },
+        {
+            id = "picture",
+            label = "Picture",
+            right_text = pic_mod and "Modified" or "Default",
+            selected = pic_mod,
+            accent = pic_mod and "blue" or nil,
+            chevron = true,
+            keep_open = true,
+            on_select = function()
+                if open_picture then
+                    open_picture()
                 end
             end,
         },

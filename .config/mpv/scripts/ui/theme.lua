@@ -689,6 +689,9 @@ end
 -- =========================================================================
 
 local function picker_row_height(item, sc)
+    if item.slider then
+        return math.floor(46 * sc + 0.5)
+    end
     if item.meta and item.meta ~= "" then
         return math.floor(42 * sc + 0.5)
     end
@@ -806,6 +809,7 @@ function M.draw_picker(canvas, pst, vis)
     -- Scrollable list
     pst.row_rects = {}
     pst.action_rects = {}
+    pst.slider_rects = {}
 
     local lr = pst.list_rect
     local lr_lx = lr.x - ox
@@ -856,7 +860,61 @@ function M.draw_picker(canvas, pst, vis)
                 local right_x = lr_lx + row_w - 8 * sc
                 local win_right_x = lr.x + row_w - 8 * sc
 
-                if item.actions and #item.actions > 0 then
+                if item.slider then
+                    local s = item.slider
+                    local pad_x = 11 * sc
+                    local track_x = lr_lx + pad_x
+                    local track_w = row_w - pad_x * 2
+                    local track_y = cur_y + rh - 12.5 * sc
+                    local is_drag = pst.drag_slider and pst.drag_slider.row == i
+                    local def = s.default or 0
+                    local val = s.value or def
+                    local modified = math.abs(val - def) >= 0.005
+
+                    pst.slider_rects[#pst.slider_rects + 1] = {
+                        row = i,
+                        x = lr.x + pad_x,
+                        y = win_y,
+                        w = track_w,
+                        h = rh,
+                    }
+
+                    local top_y = cur_y + 14.5 * sc
+                    local val_str = s.format and s.format(val) or tostring(val)
+                    gfx.draw_text(cr, item.label, track_x, top_y, f_label, c.fg, vis, track_w - 52 * sc, "left")
+                    gfx.draw_text(cr, val_str, track_x + track_w, top_y, f_meta, modified and c.accent or c.fg_muted, vis, nil, "right", true)
+
+                    local span = math.max(1e-6, s.max - s.min)
+                    local def_pct = gfx.clamp((def - s.min) / span, 0, 1)
+                    local val_pct = gfx.clamp((val - s.min) / span, 0, 1)
+                    local cx = track_x + track_w * def_pct
+                    local kx = track_x + track_w * val_pct
+                    local th = (is_hov or is_drag) and (4.2 * sc) or (3.0 * sc)
+
+                    gfx.rounded_rect(cr, track_x, track_y - th * 0.5, track_w, th, th * 0.5)
+                    gfx.set_color(cr, c.track, vis)
+                    cairo.cairo_fill(cr)
+
+                    -- Center 0-point reference notch
+                    cairo.cairo_rectangle(cr, cx - 0.7 * sc, track_y - 4.5 * sc, 1.4 * sc, 9.0 * sc)
+                    gfx.set_color(cr, c.fg_muted, 0.65 * vis)
+                    cairo.cairo_fill(cr)
+
+                    -- Bipolar orange fill expanding left or right from center 0
+                    local fw = math.abs(kx - cx)
+                    if fw > 0.5 then
+                        gfx.rounded_rect(cr, math.min(cx, kx), track_y - th * 0.5, fw, th, th * 0.5)
+                        gfx.set_color(cr, c.accent, vis)
+                        cairo.cairo_fill(cr)
+                    end
+
+                    -- Crisp white circular knob
+                    local kr = (is_hov or is_drag) and (5.6 * sc) or (4.5 * sc)
+                    cairo.cairo_new_path(cr)
+                    cairo.cairo_arc(cr, kx, track_y, kr, 0, 2 * gfx.PI)
+                    gfx.set_color(cr, c.fg, vis)
+                    cairo.cairo_fill(cr)
+                elseif item.actions and #item.actions > 0 then
                     local pill_h = math.floor(20 * sc + 0.5)
                     local pill_gap = math.floor(4 * sc + 0.5)
                     for a_idx = #item.actions, 1, -1 do
@@ -915,13 +973,15 @@ function M.draw_picker(canvas, pst, vis)
                     end
                 end
 
-                local text_x = lr_lx + 11 * sc
-                local max_tw = math.max(40, right_x - text_x - 6 * sc)
-                if item.meta and item.meta ~= "" then
-                    gfx.draw_text(cr, item.label, text_x, cur_y + rh * 0.34, f_label, c.fg, vis, max_tw, "left")
-                    gfx.draw_text(cr, item.meta, text_x, cur_y + rh * 0.70, f_meta, c.fg_muted, vis, max_tw, "left")
-                else
-                    gfx.draw_text(cr, item.label, text_x, cur_y + rh * 0.50, f_label, c.fg, vis, max_tw, "left")
+                if not item.slider then
+                    local text_x = lr_lx + 11 * sc
+                    local max_tw = math.max(40, right_x - text_x - 6 * sc)
+                    if item.meta and item.meta ~= "" then
+                        gfx.draw_text(cr, item.label, text_x, cur_y + rh * 0.34, f_label, c.fg, vis, max_tw, "left")
+                        gfx.draw_text(cr, item.meta, text_x, cur_y + rh * 0.70, f_meta, c.fg_muted, vis, max_tw, "left")
+                    else
+                        gfx.draw_text(cr, item.label, text_x, cur_y + rh * 0.50, f_label, c.fg, vis, max_tw, "left")
+                    end
                 end
             end
 
