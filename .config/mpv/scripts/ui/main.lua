@@ -19,7 +19,6 @@ local CONFIG = {
 }
 
 local dock_canvas = gfx.create_canvas(40)
-local top_canvas = gfx.create_canvas(41)
 local preview_canvas = gfx.create_canvas(42)
 
 local ui = {
@@ -78,15 +77,13 @@ local function update_margins(active)
     if active and ui.layout and state.data.osd_h > 0 then
         local osd_h = state.data.osd_h
         local dock = ui.layout.dock
-        local top = ui.layout.top
         local b_ratio = gfx.clamp((osd_h - dock.y + 8 * ui.layout.sc) / osd_h, 0, 0.35)
-        local t_ratio = top and gfx.clamp((top.y + top.h + 8 * ui.layout.sc) / osd_h, 0, 0.25) or 0
 
         -- Official mpv OSC protocol: scaled 720p virtual pixels (not saved in watch-later)
         local sub_off = math.floor(b_ratio * 720 + 0.5)
         mp.set_property_number("sub-margin-y-offset", sub_off)
         mp.set_property_number("osd-margin-y-offset", sub_off)
-        mp.set_property_native("user-data/osc/margins", { l = 0, r = 0, t = t_ratio, b = b_ratio })
+        mp.set_property_native("user-data/osc/margins", { l = 0, r = 0, t = 0, b = b_ratio })
     else
         mp.set_property_number("sub-margin-y-offset", 0)
         mp.set_property_number("osd-margin-y-offset", 0)
@@ -111,7 +108,6 @@ end
 local function is_over_hud(mx, my)
     if not ui.layout then return false end
     return gfx.in_rect(mx, my, ui.layout.dock)
-        or (ui.layout.top ~= nil and gfx.in_rect(mx, my, ui.layout.top))
 end
 
 local function apply_drag(mx)
@@ -314,23 +310,22 @@ local function tick()
         update_margins(ui.target_vis > 0.5)
         local sc = ui.layout.sc
         local dock_y_off = (1.0 - ui.vis) * 10.0 * sc
-        local top_y_off = -(1.0 - ui.vis) * 8.0 * sc
 
         if ui.dirty or animating then
             if ui.vis > 0.01 then
                 theme.draw_dock(dock_canvas, ui.layout, state.data, ui, ui.vis, dock_y_off)
-                theme.draw_top(top_canvas, ui.layout, state.data, ui.vis, top_y_off)
 
                 local preview_pct = (ui.dragging == "seek" and ui.drag_seek_pct) or ui.hover_seek_pct
                 if preview_pct and not picker.is_open() and state.data.duration > 0 then
                     local frame = thumb.request(state.data, preview_pct * state.data.duration)
                     theme.draw_preview(preview_canvas, ui.layout, state.data, ui, frame, ui.vis, dock_y_off)
+                elseif ui.hovered_id == "info" and not picker.is_open() then
+                    theme.draw_info_tooltip(preview_canvas, ui.layout, state.data, ui.vis, dock_y_off)
                 else
                     gfx.hide_canvas(preview_canvas)
                 end
             else
                 gfx.hide_canvas(dock_canvas)
-                gfx.hide_canvas(top_canvas)
                 gfx.hide_canvas(preview_canvas)
             end
 
@@ -342,7 +337,6 @@ local function tick()
     else
         update_margins(false)
         gfx.hide_canvas(dock_canvas)
-        gfx.hide_canvas(top_canvas)
         gfx.hide_canvas(preview_canvas)
         picker.render()
         set_mouse_bindings(false)
@@ -428,7 +422,6 @@ mp.register_event("shutdown", function()
     thumb.reset()
     picker.destroy()
     gfx.destroy_canvas(dock_canvas)
-    gfx.destroy_canvas(top_canvas)
     gfx.destroy_canvas(preview_canvas)
     gfx.cleanup()
 end)

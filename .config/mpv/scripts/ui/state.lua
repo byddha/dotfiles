@@ -113,6 +113,238 @@ function M.resolution_badge()
     return badge
 end
 
+local function format_bytes(bytes)
+    if not bytes or bytes <= 0 then return nil end
+    if bytes >= 1073741824 then
+        return string.format("%.2f GB", bytes / 1073741824)
+    elseif bytes >= 1048576 then
+        return string.format("%.1f MB", bytes / 1048576)
+    elseif bytes >= 1024 then
+        return string.format("%.0f KB", bytes / 1024)
+    end
+    return string.format("%d B", bytes)
+end
+
+local function format_bitrate(bps)
+    if not bps or bps <= 0 then return nil end
+    if bps >= 1000000 then
+        return string.format("%.1f Mbps", bps / 1000000)
+    elseif bps >= 1000 then
+        return string.format("%.0f kbps", bps / 1000)
+    end
+    return nil
+end
+
+local function format_container(fmt)
+    if not fmt or fmt == "" then return nil end
+    local map = {
+        ["matroska,webm"] = "MKV",
+        ["mov,mp4,m4a,3gp,3g2,mj2"] = "MP4",
+        ["mpegts"] = "MPEG-TS",
+        ["hls"] = "HLS",
+        ["avi"] = "AVI",
+        ["flv"] = "FLV",
+    }
+    if map[fmt] then return map[fmt] end
+    return (fmt:match("^([^,]+)") or fmt):upper()
+end
+
+local function format_primaries(prim, gamma)
+    local map = {
+        ["bt.709"] = "BT.709",
+        ["bt.2020"] = "BT.2020",
+        ["bt.601-525"] = "BT.601",
+        ["bt.601-625"] = "BT.601",
+        ["dci-p3"] = "DCI-P3",
+        ["display-p3"] = "P3",
+    }
+    local p = prim and map[prim] or nil
+    if gamma == "pq" then
+        return (p and (p .. " ") or "") .. "HDR10 (PQ)"
+    elseif gamma == "hlg" then
+        return (p and (p .. " ") or "") .. "HLG"
+    end
+    return p
+end
+
+local function format_source_dir(path)
+    if not path or path == "" then return nil end
+    local host = path:match("^https?://([^/]+)")
+    if host then return host end
+    local norm = path:gsub("\\", "/")
+    local parent = norm:match(".*/([^/]+)/[^/]+$")
+    return parent
+end
+
+-- On-demand media telemetry snapshot (zero polling overhead while tooltip is closed)
+function M.media_info()
+    local title = d.title ~= "" and d.title or "mpv"
+    local badge = M.resolution_badge()
+    local ends = nil
+    if d.duration > 0 then
+        local rem = math.max(0, d.duration - d.time_pos) / math.max(0.25, d.speed)
+        ends = "Ends " .. os.date("%H:%M", math.floor(os.time() + rem))
+        if math.abs(d.speed - 1.0) > 0.01 then
+            ends = ends .. " (" .. gfx.format_num(d.speed) .. "x)"
+        end
+    end
+
+    local rows = {}
+
+    -- Chapter
+    if d.chapters and #d.chapters > 0 and d.chapter_idx and d.chapter_idx >= 0 then
+        local ch = d.chapters[d.chapter_idx + 1]
+        local ch_val = string.format("%d / %d", d.chapter_idx + 1, #d.chapters)
+        if ch and ch.title and ch.title ~= "" then
+            ch_val = ch_val .. " · " .. ch.title
+        end
+        rows[#rows + 1] = { label = "CHAPTER", value = ch_val }
+    end
+
+    -- Video
+    local vp = mp.get_property_native("video-params")
+    if d.video_w > 0 or d.video_codec ~= "" then
+        local vparts = {}
+        if d.video_codec ~= "" then
+            local hw = mp.get_property("hwdec-current")
+            local dec = (hw and hw ~= "" and hw ~= "no") and hw or "sw"
+            vparts[#vparts + 1] = string.format("%s (%s)", d.video_codec:upper(), dec)
+        end
+        if d.video_w > 0 and d.video_h > 0 then
+            local res = string.format("%dx%d", d.video_w, d.video_h)
+            if d.video_crop ~= "" then
+                res = res .. " [crop]"
+            end
+            vparts[#vparts + 1] = res
+        end
+        if d.fps and d.fps > 0 then
+            vparts[#vparts + 1] = gfx.format_num(d.fps) .. "fps"
+        end
+        local pix = vp and (vp["hw-pixelformat"] or vp.pixelformat) or nil
+        if pix and pix ~= "" then
+            vparts[#vparts + 1] = pix
+        end
+        local col = vp and format_primaries(vp.primaries, vp.gamma) or nil
+        if col then
+            vparts[#vparts + 1] = col
+        end
+        local vbr = format_bitrate(mp.get_property_number("video-bitrate"))
+        if vbr then
+            vparts[#vparts + 1] = vbr
+        end
+        if #vparts > 0 then
+            rows[#rows + 1] = { label = "VIDEO", value = table.concat(vparts, " · ") }
+        end
+    end
+
+    -- Audio
+    if d.aid and d.aid ~= "no" then
+        local aparts = {}
+        if d.aud_info ~= "" then
+            aparts[#aparts + 1] = d.aud_info
+        end
+        local ap = mp.get_property_native("audio-params")
+        if ap and ap.samplerate and ap.samplerate > 0 then
+            local khz = ap.samplerate / 1000
+            aparts[#aparts + 1] = gfx.format_num(khz) .. " kHz"
+        end
+        local abr = format_bitrate(mp.get_property_number("audio-bitrate"))
+        if abr then
+            aparts[#aparts + 1] = abr
+        end
+        if d.aud_label and d.aud_label ~= "OFF" then
+            aparts[#aparts + 1] = d.aud_label
+        end
+        if math.abs(d.audio_delay) >= 0.005 then
+            aparts[#aparts + 1] = string.format("delay %+dms", math.floor(d.audio_delay * 1000 + 0.5))
+        end
+        if #aparts > 0 then
+            rows[#rows + 1] = { label = "AUDIO", value = table.concat(aparts, " · ") }
+        end
+    end
+
+    -- Subtitles (only when active)
+    local sid = tonumber(d.sid)
+    local ssid = tonumber(d.secondary_sid)
+    if sid or ssid then
+        local sparts = {}
+        local function sub_desc(prefix, target_id)
+            for _, t in ipairs(d.tracks) do
+                if t.type == "sub" and t.id == target_id then
+                    local name = (t.title and t.title ~= "") and t.title or (M.lang_code(t.lang) or ("#" .. t.id))
+                    local codec = (t.codec and t.codec ~= "") and (" (" .. t.codec:upper() .. ")") or ""
+                    return prefix .. " " .. name .. codec
+                end
+            end
+            return nil
+        end
+        if sid then
+            local s1 = sub_desc("1°", sid)
+            if s1 then sparts[#sparts + 1] = s1 end
+        end
+        if ssid then
+            local s2 = sub_desc("2°", ssid)
+            if s2 then sparts[#sparts + 1] = s2 end
+        end
+        if math.abs(d.sub_delay) >= 0.05 then
+            sparts[#sparts + 1] = string.format("sync %+.1fs", d.sub_delay)
+        end
+        if math.abs(d.sub_scale - 1.0) >= 0.02 then
+            sparts[#sparts + 1] = string.format("%d%%", math.floor(d.sub_scale * 100 + 0.5))
+        end
+        if #sparts > 0 then
+            rows[#rows + 1] = { label = "SUBS", value = table.concat(sparts, " · ") }
+        end
+    end
+
+    -- Cache & Playback health
+    local cparts = {}
+    local cache_dur = mp.get_property_number("demuxer-cache-duration")
+    local cache_st = mp.get_property_native("demuxer-cache-state")
+    local fw_bytes = cache_st and cache_st["fw-bytes"] or nil
+    if cache_dur and cache_dur > 0 then
+        local cstr = string.format("+%ds", math.floor(cache_dur + 0.5))
+        local bstr = format_bytes(fw_bytes)
+        if bstr then
+            cstr = cstr .. " (" .. bstr .. ")"
+        end
+        cparts[#cparts + 1] = cstr
+    end
+    local dropped = (mp.get_property_number("frame-drop-count") or 0)
+        + (mp.get_property_number("decoder-frame-drop-count") or 0)
+    cparts[#cparts + 1] = string.format("%d dropped", dropped)
+    local avsync = mp.get_property_number("avsync")
+    if avsync then
+        cparts[#cparts + 1] = string.format("A-V %+dms", math.floor(avsync * 1000 + 0.5))
+    end
+    if #cparts > 0 then
+        rows[#rows + 1] = {
+            label = "CACHE",
+            value = table.concat(cparts, " · "),
+            tone = dropped > 0 and "warn" or nil,
+        }
+    end
+
+    -- Container / File / Source folder
+    local fparts = {}
+    local fmt = format_container(mp.get_property("file-format"))
+    if fmt then fparts[#fparts + 1] = fmt end
+    local fsize = format_bytes(mp.get_property_number("file-size"))
+    if fsize then fparts[#fparts + 1] = fsize end
+    local src_dir = format_source_dir(d.path)
+    if src_dir then fparts[#fparts + 1] = src_dir end
+    if #fparts > 0 then
+        rows[#rows + 1] = { label = "FILE", value = table.concat(fparts, " · ") }
+    end
+
+    return {
+        title = title,
+        badge = badge,
+        ends = ends,
+        rows = rows,
+    }
+end
+
 local function refresh_track_badges()
     local p_sub, s_sub, cur_aud = nil, nil, nil
     local sid = tonumber(d.sid)
