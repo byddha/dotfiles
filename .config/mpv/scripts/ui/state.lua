@@ -56,6 +56,12 @@ local d = {
     sub_dual = false,
 
     video_crop = "",
+    brightness = 0,
+    contrast = 0,
+    gamma = 0,
+    saturation = 0,
+    hue = 0,
+    sharpen = 0,
     autoskip = true,
     can_undo = false,
     can_redo = false,
@@ -715,6 +721,27 @@ function M.toggle_crop()
     mp.commandv("script-binding", "toggle_crop/toggle_crop")
 end
 
+local PICTURE_PROPS = { "brightness", "contrast", "gamma", "saturation", "hue", "sharpen" }
+
+function M.picture_modified()
+    for _, prop in ipairs(PICTURE_PROPS) do
+        if math.abs(d[prop] or 0) >= 0.005 then
+            return true
+        end
+    end
+    return false
+end
+
+function M.set_picture(prop, val)
+    mp.set_property_number(prop, val)
+end
+
+function M.reset_picture()
+    for _, prop in ipairs(PICTURE_PROPS) do
+        mp.set_property_number(prop, 0)
+    end
+end
+
 function M.toggle_autoskip()
     mp.commandv("script-binding", "smart_skip/toggle_autoskip")
 end
@@ -913,6 +940,13 @@ function M.init(on_change)
         d.video_crop = v or ""
         notify({ picker = true })
     end)
+
+    for _, prop in ipairs(PICTURE_PROPS) do
+        mp.observe_property(prop, "number", function(_, v)
+            d[prop] = v or 0
+            notify({ picker = true })
+        end)
+    end
 
     mp.observe_property("user-data/smart-skip/autoskip", "bool", function(_, v)
         if v ~= nil then

@@ -142,6 +142,8 @@ local function apply_drag(mx)
         local inset = 4 * sc
         local pct = gfx.clamp((mx - (vs.x + inset)) / math.max(1, vs.w - inset * 2), 0, 1)
         state.set_volume(pct * math.max(100, state.data.volume_max))
+    elseif ui.dragging == "picker" then
+        picker.handle_drag(mx)
     end
 end
 
@@ -155,8 +157,13 @@ local function open_more_menu(anchor)
             return menus.chapters(function() picker.back() end)
         end)
     end
+    local function open_picture()
+        picker.push("picture", function()
+            return menus.picture(function() picker.back() end)
+        end)
+    end
     picker.toggle("more", function()
-        return menus.more(open_chapters)
+        return menus.more(open_chapters, open_picture)
     end, anchor)
 end
 
@@ -185,6 +192,8 @@ local function on_left_btn(event)
     if event.event == "up" then
         if ui.dragging == "seek" and ui.drag_seek_pct then
             state.seek_pct(ui.drag_seek_pct, true)
+        elseif ui.dragging == "picker" then
+            picker.end_drag()
         end
         ui.dragging = nil
         ui.drag_seek_pct = nil
@@ -197,7 +206,11 @@ local function on_left_btn(event)
     if event.event ~= "down" then return end
 
     local p_res = picker.handle_click("left", mx, my)
-    if p_res == "consumed" then
+    if p_res == "drag" then
+        ui.dragging = "picker"
+        wake()
+        return
+    elseif p_res == "consumed" then
         wake()
         return
     end

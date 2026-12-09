@@ -49,6 +49,8 @@ local st = {
     row_rects = {},
     action_rects = {},
     footer_rects = {},
+    slider_rects = {},
+    drag_slider = nil,
 
     keys_bound = false,
     dirty = false,
@@ -113,6 +115,8 @@ local function load_provider(id, provider, anchor_rect)
     st.row_rects = {}
     st.action_rects = {}
     st.footer_rects = {}
+    st.slider_rects = {}
+    st.drag_slider = nil
     st.scroll = 0
     st.target_scroll = 0
     st.data = provider()
@@ -191,6 +195,7 @@ function M.close()
     st.hovered_row = nil
     st.hovered_action = nil
     st.hovered_footer = nil
+    st.drag_slider = nil
     bind_keys(false)
     notify()
 end
@@ -209,6 +214,7 @@ function M.refresh()
     st.row_rects = {}
     st.action_rects = {}
     st.footer_rects = {}
+    st.slider_rects = {}
     relayout()
     notify()
 end
@@ -220,6 +226,48 @@ function M.move_focus(delta)
     st.focused_row = gfx.clamp(cur + delta, 1, n)
     scroll_row_into_view(st.focused_row)
     notify()
+end
+
+local function quantize_slider(s, raw)
+    local step = s.step or 1
+    local val = gfx.clamp(raw, s.min, s.max)
+    val = math.floor(val / step + 0.5) * step
+    val = gfx.clamp(val, s.min, s.max)
+    if math.abs(val) < 1e-6 then val = 0 end
+    return val
+end
+
+local function apply_slider_x(mx)
+    local ds = st.drag_slider
+    if not ds or not st.open or not st.data or not st.data.items then return end
+    local item = st.data.items[ds.row]
+    local s = item and item.slider
+    if not s or not s.on_change then return end
+
+    local pct = gfx.clamp((mx - ds.x) / math.max(1, ds.w), 0, 1)
+    local def = s.default or 0
+    local def_pct = (def - s.min) / math.max(1e-6, s.max - s.min)
+    local val
+    if math.abs(pct - def_pct) <= 0.025 then
+        val = def
+    else
+        val = quantize_slider(s, s.min + pct * (s.max - s.min))
+    end
+    if val ~= s.value then
+        s.on_change(val)
+    end
+end
+
+function M.handle_drag(mx)
+    if not st.drag_slider then return end
+    apply_slider_x(mx)
+end
+
+function M.end_drag()
+    if st.drag_slider then
+        st.drag_slider = nil
+        notify()
+    end
 end
 
 function M.activate_focused(secondary)
@@ -344,6 +392,22 @@ function M.handle_click(btn, mx, my)
         local item = st.data.items[st.hovered_row]
         if item then
             st.focused_row = st.hovered_row
+            if item.slider then
+                if btn == "right" and item.slider.on_change then
+                    item.slider.on_change(item.slider.default or 0)
+                    return "consumed"
+                elseif btn == "left" then
+                    for _, sr in ipairs(st.slider_rects) do
+                        if sr.row == st.hovered_row then
+                            st.drag_slider = { row = sr.row, x = sr.x, w = sr.w }
+                            apply_slider_x(mx)
+                            notify()
+                            return "drag"
+                        end
+                    end
+                end
+                return "consumed"
+            end
             local prev_id = st.id
             if btn == "right" and item.on_secondary then
                 item.on_secondary(item)
