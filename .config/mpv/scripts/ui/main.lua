@@ -11,7 +11,7 @@ local theme = require("theme")
 
 local CONFIG = {
     -- Seconds of cursor inactivity before auto-hiding the HUD
-    hide_delay = 2.4,
+    hide_delay = 1.6,
     -- Minimum interval (seconds) between seek commands while dragging the seekbar
     drag_seek_interval = 0.033,
     -- Volume step per mouse wheel tick over volume controls
@@ -281,7 +281,7 @@ local function tick()
     local recently_active = ui.hover and (now - ui.last_activity) < CONFIG.hide_delay
     ui.target_vis = (over_hud or over_picker or picker.is_open() or recently_active) and 1.0 or 0.0
 
-    local k_vis = 1.0 - math.exp((ui.target_vis > ui.vis and -14.0 or -10.0) * dt)
+    local k_vis = 1.0 - math.exp((ui.target_vis > ui.vis and -14.0 or -13.0) * dt)
     local prev_vis = ui.vis
     ui.vis = gfx.lerp(ui.vis, ui.target_vis, k_vis)
     if math.abs(ui.vis - ui.target_vis) < 0.003 then
