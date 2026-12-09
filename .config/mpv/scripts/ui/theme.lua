@@ -8,8 +8,6 @@ local cairo = gfx.cairo
 local M = {}
 
 M.style = {
-    -- Show top-left title & playback info strip
-    show_top_bar = true,
     -- Font families
     font_mono = "BlexMono Nerd Font",
     font_sans = "Adwaita Sans",
@@ -20,10 +18,6 @@ M.style = {
     dock_width_ratio = 0.94,
     dock_min_width = 520,
     dock_max_width = 1120,
-    -- Top-left info bar dimensions
-    top_height = 34,
-    top_margin_x = 18,
-    top_margin_y = 14,
     -- Palette
     colors = {
         bg = { 0.075, 0.078, 0.088 },
@@ -120,19 +114,6 @@ function M.layout_hud(bounds, d)
         sc = sc,
     }
 
-    local top = nil
-    if S.show_top_bar then
-        top = {
-            x = math.floor(vx + S.top_margin_x * sc + 0.5),
-            y = math.floor(vy + S.top_margin_y * sc + 0.5),
-            w = 0,
-            max_w = math.min(dock_w, math.floor(vw * 0.68)),
-            h = math.floor(S.top_height * sc + 0.5),
-            r = math.floor(3 * sc + 0.5),
-            sc = sc,
-        }
-    end
-
     local pad_x = 14 * sc
     local seek_y = dock_y + 4 * sc
     local seek_h = 20 * sc
@@ -149,8 +130,8 @@ function M.layout_hud(bounds, d)
     hb.play = { id = "play", x = lx, y = ctrl_cy - play_s * 0.5, w = play_s, h = play_s }
     lx = lx + play_s + 12 * sc
     local sample_time = d.duration >= 3600 and "0:00:00 / -0:00:00" or "00:00 / -00:00"
-    local time_w = math.floor(gfx.measure_text(sample_time, f_mono("Medium", 11.6 * sc), nil, true) + 12 * sc + 0.5)
-    hb.time = { id = "time", x = lx, y = btn_y, w = time_w, h = btn_h }
+    local time_w = math.floor(gfx.measure_text(sample_time, f_mono("Medium", 11.2 * sc), nil, true) + 12 * sc + 0.5)
+    hb.time = { id = "time", x = lx, y = ctrl_cy - play_s * 0.5, w = time_w, h = play_s }
     lx = lx + time_w + 8 * sc
 
     local sq_w = btn_h
@@ -186,11 +167,29 @@ function M.layout_hud(bounds, d)
 
     hb.mute = { id = "mute", x = rx - sq_w, y = btn_y, w = sq_w, h = btn_h }
 
-    return { dock = dock, top = top, hitboxes = hb, sc = sc }
+    -- Middle zone between Redo and Mute: always-hoverable [i] glyph + airy title & Ends
+    local mid_x = hb.redo.x + hb.redo.w + 12 * sc
+    local mid_right = hb.mute.x - 14 * sc
+    local title_rect = nil
+    if mid_right - mid_x >= sq_w then
+        hb.info = { id = "info", x = mid_x, y = btn_y, w = sq_w, h = btn_h }
+        local tx = mid_x + sq_w + 10 * sc
+        if mid_right - tx >= 40 * sc then
+            title_rect = { x = tx, y = btn_y, w = mid_right - tx, h = btn_h }
+        end
+    end
+
+    return { dock = dock, hitboxes = hb, title_rect = title_rect, sc = sc }
+end
+
+local function format_end_time(d)
+    if d.duration <= 0 then return nil end
+    local rem = math.max(0, d.duration - d.time_pos) / math.max(0.25, d.speed)
+    return "Ends " .. os.date("%H:%M", math.floor(os.time() + rem))
 end
 
 -- =========================================================================
--- HUD Drawing (Dock, Top Info Bar, Thumbnail Preview)
+-- HUD Drawing (Dock, Info Tooltip, Thumbnail Preview)
 -- =========================================================================
 
 function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
@@ -287,7 +286,7 @@ function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
         gfx.icon_pause(cr, pcx, pcy, 13 * sc, c.ink, vis)
     end
 
-    -- Monospace Time
+    -- Monospace Time + stacked Ends HH:MM underneath
     local hb_time = layout.hitboxes.time
     local tx0, ty0 = hb_time.x - ox, (hb_time.y + y_offset) - oy
     if ui.hovered_id == "time" then
@@ -300,10 +299,14 @@ function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
     local t_right = d.show_remaining
         and gfx.format_time(-math.max(0, d.duration - d.time_pos))
         or gfx.format_time(d.duration)
-    local f_time = f_mono("Medium", 11.6 * sc)
-    local ty_mid = ty0 + hb_time.h * 0.5
-    local tw1 = gfx.draw_text(cr, t_cur, tx0 + 6 * sc, ty_mid, f_time, c.fg, vis, nil, "left", true)
-    gfx.draw_text(cr, " / " .. t_right, tx0 + 6 * sc + tw1, ty_mid, f_time, c.fg_muted, vis, nil, "left", true)
+    local end_str = format_end_time(d)
+    local f_time = f_mono("Medium", 11.2 * sc)
+    local ty_main = end_str and (ty0 + 8.5 * sc) or (ty0 + hb_time.h * 0.5)
+    local tw1 = gfx.draw_text(cr, t_cur, tx0 + 6 * sc, ty_main, f_time, c.fg, vis, nil, "left", true)
+    gfx.draw_text(cr, " / " .. t_right, tx0 + 6 * sc + tw1, ty_main, f_time, c.fg_muted, vis, nil, "left", true)
+    if end_str then
+        gfx.draw_text(cr, end_str, tx0 + 6 * sc, ty0 + 23.0 * sc, f_mono("Medium", 9.0 * sc), c.accent, 0.92 * vis, nil, "left", true)
+    end
 
     -- Stateful Undo / Redo seek history buttons (dimmed when stack is empty)
     for _, spec in ipairs({ { layout.hitboxes.undo, -1, d.can_undo }, { layout.hitboxes.redo, 1, d.can_redo } }) do
@@ -312,6 +315,34 @@ function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
         local mode = (enabled and ui.hovered_id == hb.id) and "hover" or "idle"
         draw_box_btn(cr, ux, uy, hb.w, hb.h, br, mode, enabled and vis or (0.55 * vis))
         gfx.icon_undo_redo(cr, ux + hb.w * 0.5, uy + hb.h * 0.5, 13.0 * sc, dir, enabled and c.fg or c.fg_muted, (enabled and 1.0 or 0.40) * vis)
+    end
+
+    -- Dedicated [i] info glyph button (hover always opens full media/telemetry card)
+    local hb_info = layout.hitboxes.info
+    if hb_info then
+        local ix, iy = hb_info.x - ox, (hb_info.y + y_offset) - oy
+        local info_hov = (ui.hovered_id == "info")
+        draw_box_btn(cr, ix, iy, hb_info.w, hb_info.h, br, info_hov and "active" or "idle", vis)
+        gfx.icon_info(
+            cr,
+            ix + hb_info.w * 0.5,
+            iy + hb_info.h * 0.5,
+            13.5 * sc,
+            info_hov and c.accent or c.fg_muted,
+            vis
+        )
+    end
+
+    -- Clean, airy inline Title
+    local tr = layout.title_rect
+    if tr and tr.w >= 24 * sc then
+        local tx = tr.x - ox
+        local ty = (tr.y + y_offset) - oy + tr.h * 0.5
+        local title = d.title ~= "" and d.title or "mpv"
+        local f_title = f_mono("Medium", 10.6 * sc)
+        local raw_tw = gfx.measure_text(title, f_title)
+        local limit = raw_tw > tr.w and tr.w or nil
+        gfx.draw_text(cr, title, tx, ty, f_title, c.fg, vis, limit, "left")
     end
 
     -- Mute box button
@@ -409,101 +440,116 @@ function M.draw_dock(canvas, layout, d, ui, vis, y_offset)
     gfx.commit_canvas(canvas, ox, oy)
 end
 
-function M.draw_top(canvas, layout, d, vis, y_offset)
-    if not layout.top then
+function M.draw_info_tooltip(canvas, layout, d, vis, dock_y_offset)
+    local hb = layout.hitboxes.info
+    if not hb or vis <= 0.05 then
         gfx.hide_canvas(canvas)
         return
     end
 
     local c = M.style.colors
-    local t = layout.top
-    local sc = t.sc
-    local f_title = f_mono("Medium", 11.4 * sc)
-    local f_meta = f_mono("Medium", 9.8 * sc)
+    local sc = layout.sc
+    local info = state.media_info()
 
-    local title = d.title ~= "" and d.title or "mpv"
-    local badge = state.resolution_badge()
+    local f_title = f_mono("Bold", 11.2 * sc)
+    local f_badge = f_mono("Medium", 9.4 * sc)
+    local f_key = f_mono("Bold", 9.0 * sc)
+    local f_val = f_mono("Medium", 10.0 * sc)
 
-    -- Optional compact metadata after badge (codec/fps · audio · Ends HH:MM)
-    local info_parts = {}
-    local cur_ch = (d.chapter_idx and d.chapter_idx >= 0) and d.chapters[d.chapter_idx + 1] or nil
-    if cur_ch and cur_ch.title and cur_ch.title ~= "" then
-        info_parts[#info_parts + 1] = cur_ch.title
+    local pad_l = 15 * sc
+    local pad_r = 14 * sc
+    local key_col_w = 64 * sc
+    local row_h = 19 * sc
+    local max_card_w = math.max(300 * sc, d.osd_w - 28 * sc)
+
+    local raw_tw, title_h = gfx.measure_text(info.title, f_title)
+    local badge_w = info.badge ~= "" and (gfx.measure_text(info.badge, f_badge) + 12 * sc) or 0
+    local end_w = info.ends and gfx.measure_text(info.ends, f_badge, nil, true) or 0
+    local rem_str = d.duration > 0 and ("· " .. gfx.format_time(math.max(0, d.duration - d.time_pos) / math.max(0.25, d.speed)) .. " left") or nil
+    local rem_w = rem_str and gfx.measure_text(rem_str, f_badge, nil, true) or 0
+
+    local sub_w = (badge_w > 0 and (badge_w + 10 * sc) or 0)
+        + (end_w > 0 and (end_w + 10 * sc) or 0)
+        + rem_w
+    local has_sub = (info.badge ~= "" or info.ends ~= nil)
+
+    local content_w = math.max(raw_tw, sub_w)
+    for _, r in ipairs(info.rows) do
+        local vw = gfx.measure_text(r.value, f_val, nil, true)
+        content_w = math.max(content_w, key_col_w + vw)
     end
-    if d.video_codec and d.video_codec ~= "" then
-        local vstr = d.video_codec:upper()
-        if d.fps and d.fps > 0 then
-            vstr = vstr .. " " .. gfx.format_num(d.fps) .. "fps"
-        end
-        info_parts[#info_parts + 1] = vstr
-    end
-    if d.aud_info and d.aud_info ~= "" then
-        info_parts[#info_parts + 1] = d.aud_info
-    end
-    local end_str = nil
-    if d.duration > 0 then
-        local rem = math.max(0, d.duration - d.time_pos) / math.max(0.25, d.speed)
-        end_str = "Ends " .. os.date("%H:%M", math.floor(os.time() + rem))
-    end
 
-    local pad_l = 14 * sc
-    local pad_r = 12 * sc
-    local badge_w = badge ~= "" and (gfx.measure_text(badge, f_meta) + 12 * sc) or 0
-    local info_str = table.concat(info_parts, " · ")
-    local info_w = info_str ~= "" and gfx.measure_text(info_str, f_meta) or 0
-    local end_w = end_str and gfx.measure_text(end_str, f_meta, nil, true) or 0
-
-    local right_w = (badge_w > 0 and (badge_w + 10 * sc) or 0)
-        + (info_w > 0 and (info_w + 12 * sc) or 0)
-        + (end_w > 0 and (end_w + 12 * sc) or 0)
-
-    local max_title_w = math.max(120 * sc, t.max_w - pad_l - pad_r - right_w - 6 * sc)
-    local raw_tw = gfx.measure_text(title, f_title)
-    local title_w = math.min(raw_tw, max_title_w)
-
-    local bar_w = math.floor(math.min(t.max_w, pad_l + title_w + right_w + pad_r + 4 * sc) + 0.5)
-    t.w = bar_w
-
+    local header_h = math.floor((title_h + (has_sub and (36 * sc) or (18 * sc))) + 0.5)
+    local rows_h = #info.rows > 0 and (#info.rows * row_h + 14 * sc) or 0
+    local card_w = math.floor(math.min(max_card_w, content_w + pad_l + pad_r + 4 * sc) + 0.5)
+    local card_h = math.floor(header_h + rows_h + 0.5)
     local pad = 2
-    local cr = gfx.ensure_canvas(canvas, bar_w + pad * 2, t.h + pad * 2)
-    draw_panel(cr, pad, pad, bar_w, t.h, t.r, vis)
 
-    -- Signature 3px Signal-Orange left accent stripe
-    cairo.cairo_rectangle(cr, pad, pad, 3 * sc, t.h)
+    local cr = gfx.ensure_canvas(canvas, card_w + pad * 2, card_h + pad * 2)
+    draw_panel(cr, pad, pad, card_w, card_h, math.floor(4 * sc + 0.5), vis)
+
+    -- Signature 3px Signal-Orange left stripe
+    cairo.cairo_rectangle(cr, pad, pad, 3 * sc, card_h)
     gfx.set_color(cr, c.accent, vis)
     cairo.cairo_fill(cr)
 
-    local cx = pad + pad_l
-    local cy = pad + t.h * 0.5
-    local title_limit = raw_tw > max_title_w and max_title_w or nil
-    gfx.draw_text(cr, title, cx, cy, f_title, c.fg, vis, title_limit, "left")
-    cx = cx + title_w
+    -- Row 1: Full untruncated title
+    local max_tw = card_w - pad_l - pad_r
+    local title_y = pad + 11 * sc + title_h * 0.5
+    local title_limit = raw_tw > max_tw and max_tw or nil
+    gfx.draw_text(cr, info.title, pad + pad_l, title_y, f_title, c.fg, vis, title_limit, "left")
 
-    if badge ~= "" then
-        cx = cx + 10 * sc
-        local bh = 18 * sc
-        gfx.rounded_rect(cr, cx, cy - bh * 0.5, badge_w, bh, 2.5 * sc)
-        gfx.set_color(cr, c.bg_btn, vis)
-        cairo.cairo_fill(cr)
-        gfx.rounded_rect(cr, cx + 0.5, cy - bh * 0.5 + 0.5, badge_w - 1, bh - 1, 2.5 * sc)
-        gfx.set_color(cr, c.border_btn, vis)
+    -- Row 2: Resolution badge + Ends HH:MM + Remaining
+    if has_sub then
+        local cx = pad + pad_l
+        local cy = pad + header_h - 13 * sc
+        if info.badge ~= "" then
+            local bh = 16 * sc
+            gfx.rounded_rect(cr, cx, cy - bh * 0.5, badge_w, bh, 2.5 * sc)
+            gfx.set_color(cr, c.bg_btn, vis)
+            cairo.cairo_fill(cr)
+            gfx.rounded_rect(cr, cx + 0.5, cy - bh * 0.5 + 0.5, badge_w - 1, bh - 1, 2.5 * sc)
+            gfx.set_color(cr, c.border_btn, vis)
+            cairo.cairo_set_line_width(cr, 1.0)
+            cairo.cairo_stroke(cr)
+            gfx.draw_text(cr, info.badge, cx + badge_w * 0.5, cy, f_badge, c.fg, vis, nil, "center")
+            cx = cx + badge_w + 10 * sc
+        end
+        if info.ends then
+            gfx.draw_text(cr, info.ends, cx, cy, f_badge, c.accent, vis, nil, "left", true)
+            cx = cx + end_w + 10 * sc
+        end
+        if rem_str then
+            gfx.draw_text(cr, rem_str, cx, cy, f_badge, c.fg_muted, vis, nil, "left", true)
+        end
+    end
+
+    -- Hairline divider + aligned monospace telemetry rows
+    if #info.rows > 0 then
+        local div_y = pad + header_h + 0.5
+        cairo.cairo_new_path(cr)
+        cairo.cairo_move_to(cr, pad + 3 * sc, div_y)
+        cairo.cairo_line_to(cr, pad + card_w - 1, div_y)
+        gfx.set_color(cr, c.border, vis)
         cairo.cairo_set_line_width(cr, 1.0)
         cairo.cairo_stroke(cr)
-        gfx.draw_text(cr, badge, cx + badge_w * 0.5, cy, f_meta, c.fg_muted, vis, nil, "center")
-        cx = cx + badge_w
+
+        local val_max_w = card_w - pad_l - pad_r - key_col_w
+        local ry = pad + header_h + 7 * sc + row_h * 0.5
+        for _, r in ipairs(info.rows) do
+            gfx.draw_text(cr, r.label, pad + pad_l, ry, f_key, c.fg_muted, vis, nil, "left")
+            local vcol = r.tone == "warn" and c.tones.amber.fg or c.fg
+            local vw = gfx.measure_text(r.value, f_val, nil, true)
+            local vlim = vw > val_max_w and val_max_w or nil
+            gfx.draw_text(cr, r.value, pad + pad_l + key_col_w, ry, f_val, vcol, vis, vlim, "left", true)
+            ry = ry + row_h
+        end
     end
 
-    if info_str ~= "" and cx + 12 * sc + info_w <= pad + bar_w - pad_r - (end_w > 0 and (end_w + 10 * sc) or 0) + 4 then
-        cx = cx + 12 * sc
-        gfx.draw_text(cr, info_str, cx, cy, f_meta, c.fg_muted, vis, nil, "left")
-        cx = cx + info_w
-    end
-
-    if end_str then
-        gfx.draw_text(cr, end_str, pad + bar_w - pad_r, cy, f_meta, c.accent, vis, nil, "right", true)
-    end
-
-    gfx.commit_canvas(canvas, t.x - pad, t.y + y_offset - pad)
+    -- Anchor cleanly above the [i] glyph (left-aligned with it, clamped inside window)
+    local tx = gfx.clamp(hb.x - pad, 10, d.osd_w - card_w - pad * 2 - 10)
+    local ty = layout.dock.y + dock_y_offset - card_h - 8 * sc - pad
+    gfx.commit_canvas(canvas, tx, ty)
 end
 
 function M.draw_preview(canvas, layout, d, ui, thumb_frame, vis, dock_y_offset)

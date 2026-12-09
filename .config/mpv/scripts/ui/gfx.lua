@@ -436,6 +436,24 @@ function M.icon_undo_redo(cr, cx, cy, s, dir, color, alpha)
     cairo.cairo_stroke(cr)
 end
 
+function M.icon_info(cr, cx, cy, s, color, alpha)
+    M.set_color(cr, color, alpha)
+    cairo.cairo_set_line_width(cr, s * 0.12)
+    cairo.cairo_set_line_cap(cr, cairo.CAIRO_LINE_CAP_ROUND)
+    cairo.cairo_new_path(cr)
+    cairo.cairo_arc(cr, cx, cy, s * 0.44, 0, 2 * PI)
+    cairo.cairo_stroke(cr)
+    -- Dot of "i"
+    cairo.cairo_new_path(cr)
+    cairo.cairo_arc(cr, cx, cy - s * 0.19, s * 0.068, 0, 2 * PI)
+    cairo.cairo_fill(cr)
+    -- Stem of "i"
+    cairo.cairo_new_path(cr)
+    cairo.cairo_move_to(cr, cx, cy - s * 0.02)
+    cairo.cairo_line_to(cr, cx, cy + s * 0.24)
+    cairo.cairo_stroke(cr)
+end
+
 function M.icon_more(cr, cx, cy, s, color, alpha)
     M.set_color(cr, color, alpha)
     local r = s * 0.11
