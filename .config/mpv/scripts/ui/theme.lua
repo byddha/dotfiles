@@ -9,8 +9,8 @@ local M = {}
 
 M.style = {
     -- Font families
-    font_mono = "BlexMono Nerd Font",
-    font_sans = "Adwaita Sans",
+    font_mono = "monospace",
+    font_sans = "sans-serif",
     -- Centered bottom dock dimensions (at 1.0x scale)
     dock_height = 70,
     dock_radius = 4,
