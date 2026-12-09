@@ -308,13 +308,25 @@ function M.parse_display_title(path, raw_title)
         return res ~= raw_title and res or nil
     end
 
-    -- 3. Standalone movie fallback: "Title.2026.1080p..."
-    local m_pre, m_year = stem:match("^(.-)[%. _%-]+%((%d%d%d%d)%)")
-    if not m_pre then
-        m_pre, m_year = stem:match("^(.-)[%. _%-]+(%d%d%d%d)[%. _%-]")
+    -- 3. Standalone movie fallback: use the last valid 1900..2099 year (handles "Blade.Runner.2049.2017...")
+    local m_pre, m_year = nil, nil
+    for pos, y in stem:gmatch("()[%. _%-]+%((%d%d%d%d)%)") do
+        local yn = tonumber(y)
+        if yn and yn >= 1900 and yn <= 2099 and pos > 1 then
+            m_pre, m_year = stem:sub(1, pos - 1), y
+        end
     end
-    local yn = tonumber(m_year)
-    if m_pre and yn and yn >= 1900 and yn <= 2099 then
+    if not m_pre then
+        for pos, y in stem:gmatch("()%f[%d](%d%d%d%d)%f[%D]") do
+            local yn = tonumber(y)
+            local prev_c = pos > 1 and stem:sub(pos - 1, pos - 1) or ""
+            local next_c = stem:sub(pos + 4, pos + 4)
+            if yn and yn >= 1900 and yn <= 2099 and prev_c:match("[%. _%-]") and (next_c == "" or next_c:match("[%. _%-]")) then
+                m_pre, m_year = stem:sub(1, pos - 2), y
+            end
+        end
+    end
+    if m_pre and m_year then
         local title = clean_dots(m_pre)
         if title ~= "" then
             local res = string.format("%s (%s)", title, m_year)
@@ -329,8 +341,17 @@ function M.parse_display_title(path, raw_title)
     return nil
 end
 
--- On-demand media telemetry snapshot (zero polling overhead while tooltip is closed)
+local info_cache = { ts = -1, key = "", data = nil }
+
+-- On-demand media telemetry snapshot (cached 0.25s during card animations; zero polling while closed)
 function M.media_info()
+    local now = mp.get_time()
+    local key = string.format("%s|%s|%s|%s|%s|%s",
+        d.path, tostring(d.sid), tostring(d.secondary_sid), tostring(d.aid), tostring(d.chapter_idx), tostring(d.speed))
+    if info_cache.data and info_cache.key == key and (now - info_cache.ts) < 0.25 then
+        return info_cache.data
+    end
+
     local title = d.title ~= "" and d.title or "mpv"
     local badge = M.resolution_badge()
     local ends = nil
@@ -490,13 +511,17 @@ function M.media_info()
         rows[#rows + 1] = { label = "FILE", value = table.concat(fparts, " · ") }
     end
 
-    return {
+    local snap = {
         title = title,
         pretty_title = d.pretty_title,
         badge = badge,
         ends = ends,
         rows = rows,
     }
+    info_cache.ts = now
+    info_cache.key = key
+    info_cache.data = snap
+    return snap
 end
 
 local function refresh_track_badges()

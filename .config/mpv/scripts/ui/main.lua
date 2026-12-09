@@ -27,6 +27,12 @@ local ui = {
     hover = false,
     vis = 0.0,
     target_vis = 0.0,
+    spring_pos = 0.0,
+    spring_vel = 0.0,
+    play_morph = 0.0,
+    info_vis = 0.0,
+    press_id = nil,
+    press_t = 0.0,
     seek_hover = 0.0,
     vol_hover = 0.0,
     dragging = nil,
@@ -43,7 +49,15 @@ local ui = {
 }
 
 local anim_timer = nil
+local hide_timer = nil
 local last_tick = mp.get_time()
+
+local function cancel_hide_timer()
+    if hide_timer then
+        hide_timer:kill()
+        hide_timer = nil
+    end
+end
 
 local function mark_dirty()
     ui.dirty = true
@@ -146,6 +160,24 @@ local function open_more_menu(anchor)
     end, anchor)
 end
 
+local sync_mouse_bindings
+
+local function update_hover()
+    local in_picker = picker.handle_mouse_move(ui.mx, ui.my, ui.hover)
+    if in_picker then
+        ui.hovered_id = nil
+        ui.hover_seek_pct = nil
+    else
+        ui.hovered_id = ui.hover and hit_test_dock(ui.mx, ui.my) or nil
+        if ui.hovered_id == "seek" and ui.layout then
+            local sb = ui.layout.hitboxes.seek
+            ui.hover_seek_pct = gfx.clamp((ui.mx - sb.x) / sb.w, 0, 1)
+        else
+            ui.hover_seek_pct = nil
+        end
+    end
+end
+
 local function on_left_btn(event)
     if not ui.layout then return end
     local mx, my = ui.mx, ui.my
@@ -156,6 +188,8 @@ local function on_left_btn(event)
         end
         ui.dragging = nil
         ui.drag_seek_pct = nil
+        update_hover()
+        sync_mouse_bindings()
         wake()
         return
     end
@@ -180,6 +214,11 @@ local function on_left_btn(event)
             wake()
         end
         return
+    end
+
+    if hit ~= "seek" and hit ~= "vol_slider" and hit ~= "time" and hit ~= "info" then
+        ui.press_id = hit
+        ui.press_t = 1.0
     end
 
     if hit == "seek" then
@@ -257,7 +296,7 @@ local function set_mouse_bindings(active)
     end
 end
 
-local function sync_mouse_bindings()
+sync_mouse_bindings = function()
     local visible = ui.vis > 0.01 or picker.is_visible()
     local over = ui.hover and is_over_hud(ui.mx, ui.my)
     set_mouse_bindings(visible and (over or picker.is_open() or ui.dragging ~= nil))
@@ -281,11 +320,50 @@ local function tick()
     local recently_active = ui.hover and (now - ui.last_activity) < CONFIG.hide_delay
     ui.target_vis = (over_hud or over_picker or picker.is_open() or recently_active) and 1.0 or 0.0
 
-    local k_vis = 1.0 - math.exp((ui.target_vis > ui.vis and -14.0 or -13.0) * dt)
     local prev_vis = ui.vis
+    local k_vis = 1.0 - math.exp((ui.target_vis > ui.vis and -14.0 or -13.0) * dt)
     ui.vis = gfx.lerp(ui.vis, ui.target_vis, k_vis)
     if math.abs(ui.vis - ui.target_vis) < 0.003 then
         ui.vis = ui.target_vis
+    end
+
+    -- Damped harmonic spring for dock entrance/exit (sub-stepped for unconditional stability)
+    local prev_sp = ui.spring_pos
+    local sp_k = ui.target_vis > 0.5 and 340.0 or 420.0
+    local sp_c = ui.target_vis > 0.5 and 21.0 or 36.0
+    local rem_dt = dt
+    while rem_dt > 0 do
+        local step = math.min(rem_dt, 0.008)
+        local sp_acc = sp_k * (ui.target_vis - ui.spring_pos) - sp_c * ui.spring_vel
+        ui.spring_vel = ui.spring_vel + sp_acc * step
+        ui.spring_pos = ui.spring_pos + ui.spring_vel * step
+        rem_dt = rem_dt - step
+    end
+    if math.abs(ui.target_vis - ui.spring_pos) < 0.002 and math.abs(ui.spring_vel) < 0.01 then
+        ui.spring_pos = ui.target_vis
+        ui.spring_vel = 0.0
+    end
+
+    -- Smooth Play <-> Pause vector morph
+    local morph_tgt = state.data.paused and 1.0 or 0.0
+    local prev_pm = ui.play_morph
+    ui.play_morph = gfx.lerp(ui.play_morph, morph_tgt, 1.0 - math.exp(-20.0 * dt))
+    if math.abs(ui.play_morph - morph_tgt) < 0.004 then ui.play_morph = morph_tgt end
+
+    -- Info telemetry card animated reveal
+    local info_tgt = (ui.hovered_id == "info" and not picker.is_open() and ui.vis > 0.2) and 1.0 or 0.0
+    local prev_iv = ui.info_vis
+    if info_tgt > ui.info_vis then
+        ui.info_vis = math.min(info_tgt, ui.info_vis + (dt / 0.22))
+    elseif info_tgt < ui.info_vis then
+        ui.info_vis = math.max(info_tgt, ui.info_vis - (dt / 0.14))
+    end
+
+    -- Tactile button press squash decay
+    local prev_pt = ui.press_t
+    if ui.press_t > 0 then
+        ui.press_t = math.max(0.0, ui.press_t - dt / 0.13)
+        if ui.press_t == 0 then ui.press_id = nil end
     end
 
     local seek_tgt = ((ui.hovered_id == "seek" and not picker.is_open()) or ui.dragging == "seek") and 1.0 or 0.0
@@ -299,28 +377,34 @@ local function tick()
     if math.abs(ui.vol_hover - vol_tgt) < 0.004 then ui.vol_hover = vol_tgt end
 
     local picker_active = picker.update(dt)
+    local spring_active = (ui.spring_pos ~= ui.target_vis) or (ui.spring_vel ~= 0) or (prev_sp ~= ui.spring_pos)
     local animating = (ui.vis ~= ui.target_vis) or (prev_vis ~= ui.vis)
+        or spring_active
+        or (ui.play_morph ~= morph_tgt) or (prev_pm ~= ui.play_morph)
+        or (ui.info_vis ~= info_tgt) or (prev_iv ~= ui.info_vis)
+        or (ui.press_t > 0) or (prev_pt ~= ui.press_t)
         or (ui.seek_hover ~= seek_tgt) or (prev_sh ~= ui.seek_hover)
         or (ui.vol_hover ~= vol_tgt) or (prev_vh ~= ui.vol_hover)
         or picker_active
 
     ui.active_picker = picker.active_id()
 
-    if ui.vis > 0.01 or picker.is_visible() then
+    local dock_showing = ui.vis > 0.01 or ui.spring_pos > 0.01
+    if dock_showing or picker.is_visible() then
         update_margins(ui.target_vis > 0.5)
         local sc = ui.layout.sc
-        local dock_y_off = (1.0 - ui.vis) * 10.0 * sc
+        local dock_y_off = (1.0 - ui.spring_pos) * 26.0 * sc
 
         if ui.dirty or animating then
-            if ui.vis > 0.01 then
+            if dock_showing then
                 theme.draw_dock(dock_canvas, ui.layout, state.data, ui, ui.vis, dock_y_off)
 
                 local preview_pct = (ui.dragging == "seek" and ui.drag_seek_pct) or ui.hover_seek_pct
                 if preview_pct and not picker.is_open() and state.data.duration > 0 then
                     local frame = thumb.request(state.data, preview_pct * state.data.duration)
                     theme.draw_preview(preview_canvas, ui.layout, state.data, ui, frame, ui.vis, dock_y_off)
-                elseif ui.hovered_id == "info" and not picker.is_open() then
-                    theme.draw_info_tooltip(preview_canvas, ui.layout, state.data, ui.vis, dock_y_off)
+                elseif ui.info_vis > 0.01 and not picker.is_open() then
+                    theme.draw_info_tooltip(preview_canvas, ui.layout, state.data, ui.info_vis, dock_y_off)
                 else
                     gfx.hide_canvas(preview_canvas)
                 end
@@ -334,7 +418,22 @@ local function tick()
         end
 
         sync_mouse_bindings()
+        if not animating then
+            if anim_timer and anim_timer:is_enabled() then
+                anim_timer:kill()
+            end
+            if ui.target_vis > 0.5 and recently_active and not (over_hud or over_picker or picker.is_open()) then
+                local wait_s = math.max(0.05, CONFIG.hide_delay - (now - ui.last_activity))
+                cancel_hide_timer()
+                hide_timer = mp.add_timeout(wait_s, mark_dirty)
+            else
+                cancel_hide_timer()
+            end
+        else
+            cancel_hide_timer()
+        end
     else
+        cancel_hide_timer()
         update_margins(false)
         gfx.hide_canvas(dock_canvas)
         gfx.hide_canvas(preview_canvas)
@@ -389,19 +488,7 @@ mp.observe_property("mouse-pos", "native", function(_, v)
         return
     end
 
-    local in_picker = picker.handle_mouse_move(ui.mx, ui.my, ui.hover)
-    if in_picker then
-        ui.hovered_id = nil
-        ui.hover_seek_pct = nil
-    else
-        ui.hovered_id = ui.hover and hit_test_dock(ui.mx, ui.my) or nil
-        if ui.hovered_id == "seek" and ui.layout then
-            local sb = ui.layout.hitboxes.seek
-            ui.hover_seek_pct = gfx.clamp((ui.mx - sb.x) / sb.w, 0, 1)
-        else
-            ui.hover_seek_pct = nil
-        end
-    end
+    update_hover()
 
     if ui.hover or ui.vis > 0.01 or picker.is_visible() then
         sync_mouse_bindings()
@@ -410,12 +497,14 @@ mp.observe_property("mouse-pos", "native", function(_, v)
 end)
 
 mp.register_event("end-file", function()
+    cancel_hide_timer()
     update_margins(false)
     thumb.reset()
     picker.close()
 end)
 
 mp.register_event("shutdown", function()
+    cancel_hide_timer()
     if anim_timer then anim_timer:kill() end
     update_margins(false)
     set_mouse_bindings(false)
@@ -426,6 +515,16 @@ mp.register_event("shutdown", function()
     gfx.cleanup()
 end)
 
+local function sync_anim_fps(fps)
+    if not anim_timer then return end
+    local hz = gfx.clamp(tonumber(fps) or 60, 60, 240)
+    anim_timer.timeout = 1 / hz
+end
+
 compute_layout()
 anim_timer = mp.add_periodic_timer(1 / 60, tick)
 anim_timer:kill()
+
+mp.observe_property("display-fps", "number", function(_, v)
+    sync_anim_fps(v)
+end)

@@ -31,7 +31,7 @@ local CONFIG = {
     max_width = 240,
     -- Maximum thumbnail height in pixels
     max_height = 148,
-    -- Maximum decoded BGRA frames kept in memory LRU cache (~7 MB at 240x135)
+    -- Maximum decoded BGRA frames kept in memory FIFO cache (~7 MB at 240x135)
     max_cache = 60,
     -- Target number of quantized seek buckets across the video duration
     target_buckets = 240,
@@ -42,8 +42,9 @@ local CONFIG = {
 }
 
 local PID = ffi.C.getpid()
-local SOCK_PATH = string.format("/dev/shm/mpv-ui-thumb-%d.sock", PID)
-local OUT_PATH = string.format("/dev/shm/mpv-ui-thumb-%d.bgra", PID)
+local worker_gen = 0
+local sock_path = nil
+local out_path = nil
 
 local M = {}
 
@@ -129,13 +130,16 @@ local function connect_socket()
     if sock_fd >= 0 then
         return true
     end
+    if not sock_path then
+        return false
+    end
     local fd = ffi.C.socket(AF_UNIX, SOCK_STREAM + SOCK_NONBLOCK, 0)
     if fd < 0 then
         return false
     end
     local addr = ffi.new("struct ui_sockaddr_un")
     addr.sun_family = AF_UNIX
-    ffi.copy(addr.sun_path, SOCK_PATH, math.min(#SOCK_PATH, 107))
+    ffi.copy(addr.sun_path, sock_path, math.min(#sock_path, 107))
     if ffi.C.connect(fd, addr, ffi.sizeof(addr)) ~= 0 then
         ffi.C.close(fd)
         return false
@@ -168,7 +172,7 @@ end
 local function store_frame(bucket, bytes_str)
     local buf = ffi.new("uint8_t[?]", frame_bytes)
     ffi.copy(buf, bytes_str, frame_bytes)
-    local entry = { buf = buf, w = thumb_w, h = thumb_h, bucket = bucket }
+    local entry = { buf = buf, w = thumb_w, h = thumb_h }
     cache[bucket] = entry
     last_frame = entry
 
@@ -182,8 +186,29 @@ local function store_frame(bucket, bytes_str)
     return entry
 end
 
+local function retire_worker()
+    stop_poll()
+    if sock_fd >= 0 then
+        send_cmd({ "quit" })
+        close_socket()
+    end
+    if worker_proc then
+        mp.abort_async_command(worker_proc)
+        worker_proc = nil
+    end
+    if sock_path then os.remove(sock_path); sock_path = nil end
+    if out_path then os.remove(out_path); out_path = nil end
+    inflight_bucket = nil
+    queued_bucket = nil
+end
+
+local spawn_worker
+
 local function start_seek(bucket)
-    os.remove(OUT_PATH)
+    if not out_path then
+        return
+    end
+    os.remove(out_path)
     inflight_bucket = bucket
     inflight_since = mp.get_time()
     queued_bucket = nil
@@ -200,7 +225,7 @@ local function ensure_poll()
         return
     end
     poll_timer = mp.add_periodic_timer(CONFIG.poll_interval, function()
-        if not loaded_path then
+        if not loaded_path or not worker_proc or not out_path then
             stop_poll()
             return
         end
@@ -212,7 +237,7 @@ local function ensure_poll()
                 if connect_socket() then
                     start_seek(queued_bucket)
                 elseif mp.get_time() - inflight_since > CONFIG.request_timeout then
-                    stop_poll()
+                    retire_worker()
                 end
             else
                 stop_poll()
@@ -220,9 +245,9 @@ local function ensure_poll()
             return
         end
 
-        local info = utils.file_info(OUT_PATH)
+        local info = utils.file_info(out_path)
         if info and info.size == frame_bytes then
-            local f = io.open(OUT_PATH, "rb")
+            local f = io.open(out_path, "rb")
             local data = f and f:read(frame_bytes) or nil
             if f then f:close() end
 
@@ -243,18 +268,30 @@ local function ensure_poll()
         end
 
         if mp.get_time() - inflight_since > CONFIG.request_timeout then
-            inflight_bucket = nil
-            if queued_bucket ~= nil then
-                start_seek(queued_bucket)
-            else
-                stop_poll()
+            -- Retire stalled worker so a late write can never pollute a later request's bucket
+            local next_b = queued_bucket
+            local path, w, h = loaded_path, thumb_w, thumb_h
+            retire_worker()
+            if next_b ~= nil and path then
+                spawn_worker(path, w, h, next_b, true)
+                ensure_poll()
             end
         end
     end)
 end
 
-local function spawn_worker(path, w, h, initial_bucket)
-    M.reset()
+spawn_worker = function(path, w, h, initial_bucket, keep_cache)
+    if keep_cache then
+        retire_worker()
+    else
+        M.reset()
+    end
+
+    worker_gen = worker_gen + 1
+    local my_sock = string.format("/dev/shm/mpv-ui-thumb-%d-%d.sock", PID, worker_gen)
+    local my_out = string.format("/dev/shm/mpv-ui-thumb-%d-%d.bgra", PID, worker_gen)
+    sock_path = my_sock
+    out_path = my_out
 
     thumb_w = w
     thumb_h = h
@@ -263,8 +300,8 @@ local function spawn_worker(path, w, h, initial_bucket)
     inflight_bucket = initial_bucket
     inflight_since = mp.get_time()
 
-    os.remove(SOCK_PATH)
-    os.remove(OUT_PATH)
+    os.remove(my_sock)
+    os.remove(my_out)
 
     local vf = string.format("scale=%d:%d:flags=fast_bilinear,format=bgra", w, h)
     local handle
@@ -306,15 +343,22 @@ local function spawn_worker(path, w, h, initial_bucket)
             "--ovcopts=flags=+bitexact",
             "--of=image2",
             "--ofopts=update=1",
-            "--o=" .. OUT_PATH,
-            "--input-ipc-server=" .. SOCK_PATH,
+            "--o=" .. my_out,
+            "--input-ipc-server=" .. my_sock,
             "--start=" .. tostring(initial_bucket),
             "--",
             path,
         },
     }, function()
+        os.remove(my_sock)
+        os.remove(my_out)
         if worker_proc == handle then
             worker_proc = nil
+            sock_path = nil
+            out_path = nil
+            inflight_bucket = nil
+            queued_bucket = nil
+            stop_poll()
             close_socket()
         end
     end)
@@ -332,17 +376,20 @@ function M.request(st, sec)
 
     local w, h = compute_thumb_size(st.video_dw, st.video_dh)
     local bucket = quantize(sec, st.duration)
+    local same_media = (loaded_path == st.path and thumb_w == w and thumb_h == h)
 
-    if loaded_path ~= st.path or thumb_w ~= w or thumb_h ~= h then
-        spawn_worker(st.path, w, h, bucket)
-        ensure_poll()
-        return nil
+    if same_media then
+        local hit = cache[bucket]
+        if hit then
+            last_frame = hit
+            return hit
+        end
     end
 
-    local hit = cache[bucket]
-    if hit then
-        last_frame = hit
-        return hit
+    if not same_media or not worker_proc then
+        spawn_worker(st.path, w, h, bucket, same_media)
+        ensure_poll()
+        return same_media and last_frame or nil
     end
 
     if inflight_bucket == nil then
@@ -350,6 +397,7 @@ function M.request(st, sec)
             start_seek(bucket)
         else
             queued_bucket = bucket
+            inflight_since = mp.get_time()
         end
         ensure_poll()
     elseif inflight_bucket ~= bucket then
@@ -360,18 +408,7 @@ function M.request(st, sec)
 end
 
 function M.reset()
-    stop_poll()
-    if sock_fd >= 0 then
-        send_cmd({ "quit" })
-        close_socket()
-    end
-    if worker_proc then
-        mp.abort_async_command(worker_proc)
-        worker_proc = nil
-    end
-    os.remove(SOCK_PATH)
-    os.remove(OUT_PATH)
-
+    retire_worker()
     loaded_path = nil
     thumb_w = 0
     thumb_h = 0
@@ -379,8 +416,6 @@ function M.reset()
     cache = {}
     cache_order = {}
     last_frame = nil
-    inflight_bucket = nil
-    queued_bucket = nil
 end
 
 return M
