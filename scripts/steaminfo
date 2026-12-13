@@ -53,6 +53,7 @@ declare -a NATIVE_NAMES=() NATIVE_INSTALL=() NATIVE_APPIDS=()
 declare -a PROTON_NAMES=() PROTON_INSTALL=() PROTON_COMPAT=() PROTON_APPIDS=() PROTON_VERSION=()
 
 SHOW_ICONS=""
+IMG_CONVERT=""
 STEAM_CACHE=""
 
 # ------------------------------------------------------------------------------
@@ -85,7 +86,7 @@ find_steam_libraries() {
         grep -oP '"path"\s+"\K[^"]+' "$vdf" | while read -r path; do
             [[ -d "$path/steamapps" ]] && echo "$path/steamapps"
         done
-        return
+        return 0
     done
     echo "Error: Could not find libraryfolders.vdf" >&2
     return 1
@@ -99,28 +100,35 @@ get_icon_path() {
     local appid=$1 cache_dir="$STEAM_CACHE/appcache/librarycache/$1"
     local f
     for f in "$cache_dir"/*.jpg; do
-        [[ -f "$f" && "$f" =~ [a-f0-9]{40}\.jpg$ ]] && echo "$f" && return
+        [[ -f "$f" && "$f" =~ [a-f0-9]{40}\.jpg$ ]] && echo "$f" && return 0
     done
+    return 0
 }
 
 show_icon() {
     local icon_path=$1 appid=$2
     [[ -z "$SHOW_ICONS" ]] && return
 
-    local data="" cache_file="$ICON_CACHE/$appid.b64"
+    local cache_file="$ICON_CACHE/$appid.png"
 
     if [[ -f "$icon_path" ]]; then
-        if [[ -f "$cache_file" && "$cache_file" -nt "$icon_path" ]]; then
-            data=$(<"$cache_file")
-        else
-            data=$(convert "$icon_path" -resize 64x64 png:- 2>/dev/null | base64 -w0)
-            [[ -n "$data" ]] && mkdir -p "$ICON_CACHE" && printf '%s' "$data" > "$cache_file"
+        if [[ ! -f "$cache_file" || "$icon_path" -nt "$cache_file" ]]; then
+            mkdir -p "$ICON_CACHE"
+            if "$IMG_CONVERT" "$icon_path" -resize 64x64 "png:$cache_file.tmp" 2>/dev/null; then
+                mv -f "$cache_file.tmp" "$cache_file"
+            else
+                rm -f "$cache_file.tmp"
+            fi
         fi
+    else
+        cache_file=""
     fi
 
-    if [[ -n "$data" ]]; then
-        # transmit PNG, don't move cursor
-        printf '\e_Ga=T,f=100,c=%d,r=%d,C=1,q=2;%s\e\\' "$ICON_COLS" "$ICON_ROWS" "$data"
+    if [[ -n "$cache_file" && -f "$cache_file" ]]; then
+        # transmit cached PNG file path, don't move cursor
+        local b64_path
+        b64_path=$(printf '%s' "$cache_file" | base64 -w0)
+        printf '\e_Ga=T,f=100,t=f,c=%d,r=%d,C=1,q=2;%s\e\\' "$ICON_COLS" "$ICON_ROWS" "$b64_path"
         printf '\e[%dC ' "$ICON_COLS"
     else
         printf "%*s" "$((ICON_COLS + 1))" ""
@@ -128,18 +136,23 @@ show_icon() {
 }
 
 detect_icon_support() {
-    $NO_ICONS && return
+    $NO_ICONS && return 0
+    [[ -n "${SSH_TTY:-}${SSH_CONNECTION:-}" ]] && return 0
+    [[ -t 1 && -r /dev/tty && -w /dev/tty ]] || return 0
 
-    if ! command -v convert &>/dev/null; then
-        echo "Warning: 'convert' (ImageMagick) not found, icons disabled" >&2
-        return
+    if command -v magick &>/dev/null; then
+        IMG_CONVERT="magick"
+    elif command -v convert &>/dev/null; then
+        IMG_CONVERT="convert"
+    else
+        echo "Warning: ImageMagick ('magick'/'convert') not found, icons disabled" >&2
+        return 0
     fi
 
-    local response="" char
-
-    local old_stty
-    old_stty=$(stty -g)
-    stty raw -echo min 0 time 1
+    local response="" char old_stty
+    old_stty=$(stty -g < /dev/tty) || return 0
+    trap 'stty "$old_stty" < /dev/tty 2>/dev/null || true' INT TERM
+    stty raw -echo min 0 time 1 < /dev/tty
 
     # send graphics query (1x1 RGB pixel) + device attributes request
     printf '\e_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\e\\\e[c' > /dev/tty
@@ -150,7 +163,8 @@ detect_icon_support() {
         [[ "$char" == "c" ]] && break
     done < /dev/tty
 
-    stty "$old_stty"
+    stty "$old_stty" < /dev/tty
+    trap - INT TERM
 
     # graphics protocol reply (_G)
     if [[ "$response" == *'_G'* ]]; then
@@ -165,7 +179,11 @@ detect_icon_support() {
 
 hyperlink() {
     local path=$1 text=${2:-$1}
-    printf '\e]8;;file://%s\e\\%s\e]8;;\e\\' "$path" "$text"
+    local url=${path//%/%25}
+    url=${url// /%20}
+    url=${url//#/%23}
+    url=${url//\?/%3F}
+    printf '\e]8;;file://%s\e\\%s\e]8;;\e\\' "$url" "$text"
 }
 
 compact_path() {
