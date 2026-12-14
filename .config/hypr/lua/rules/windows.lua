@@ -42,6 +42,13 @@ local rules = {
         center = true,
     },
     {
+        -- the add-torrent dialog is titled with the torrent name; only the main window keeps "qBittorrent v…"
+        name   = "qbittorrent-dialogs",
+        match  = { initial_class = "^(org\\.qbittorrent\\.qBittorrent)$", initial_title = "negative:^qBittorrent v.*" },
+        float  = true,
+        center = true,
+    },
+    {
         -- Keeps the password from going into another window when the mouse moves
         name         = "polkit-agent",
         match        = { class = "^(hyprpolkitagent)$" },
@@ -67,12 +74,6 @@ local rules = {
         center = true,
         size   = { 1300, 800 },
     },
-    {
-        name       = "steam-games-cursorlock",
-        match      = { class = "(steam_app)(.*)" },
-        fullscreen = true,
-        tag        = "+cursorlock",
-    },
     -- {
     --     name        = "smart-gaps-one-tiled",
     --     match       = { float = false, workspace = "w[tv1]" },
@@ -96,13 +97,13 @@ local rules = {
         workspace = "special:chatapps silent",
     },
     {
-        name      = "special-gaming",
-        match     = { class = "^(steam_app).*" },
+        name      = "special-gaming-individual",
+        match     = { class = "cstrike_linux64" },
         workspace = "special:gaming silent",
     },
     {
-        name      = "special-gaming-individual",
-        match     = { class = "cstrike_linux64" },
+        name      = "special-gaming-minecraft",
+        match     = { class = "^(com\\.mojang\\.minecraft)$" },
         workspace = "special:gaming silent",
     },
     {
@@ -110,18 +111,27 @@ local rules = {
         match     = { class = "^(gamescope).*" },
         workspace = "special:gaming silent",
     },
-    {
-        name            = "steam-app-12210-confine-pointer",
-        match           = { class = "steam_app_12210" },
-        confine_pointer = true,
-    },
-    {
-        name            = "steam-app-confine",
-        match           = { class = "^(steam_app).*" },
-        confine_pointer = true,
-    },
 }
 
 for _, rule in ipairs(rules) do
     hl.window_rule(rule)
+end
+
+-- Steam/Proton games: XWayland games use steam_app_* classes, while native Wayland
+-- Proton games expose their .exe as the class and set xdg_tag = "proton-game".
+local game_matches = {
+    { name = "steam-app",   match = { class = "^(steam_app).*" } },
+    { name = "proton-game", match = { xdg_tag = "^(proton-game)$" } },
+    { name = "longshot",    match = { class = "^(dev\\.magicbean\\.Longshot)$" } },
+}
+
+for _, game in ipairs(game_matches) do
+    hl.window_rule({
+        name            = "game-" .. game.name,
+        match           = game.match,
+        workspace       = "special:gaming silent",
+        fullscreen      = true,
+        tag             = "+cursorlock",
+        confine_pointer = true,
+    })
 end
