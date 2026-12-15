@@ -5,6 +5,7 @@ local programs = settings.programs
 hl.config({
     binds = {
         hide_special_on_workspace_change = true,
+        movefocus_cycles_fullscreen = true,
         scroll_event_delay = 50,
     },
 })
@@ -102,7 +103,8 @@ local layout_binds = {
     { "<D-bracketright>", hl.dsp.layout("consume_or_expel next"), "Consume or expel next" },
     -- { "<D-comma>",        hl.dsp.layout("consume"),               "Consume" },
     -- { "<D-period>",       hl.dsp.layout("expel"),                 "Expel" },
-    { "<D-S-g>",          hl.dsp.layout("colresize +conf"),       "Cycle column width" },
+    { "<D-c>",            hl.dsp.layout("colresize +conf"),       "Cycle column width forward" },
+    { "<D-S-c>",          hl.dsp.layout("colresize -conf"),       "Cycle column width backward" },
 }
 
 local workspace_navigation_binds = {
