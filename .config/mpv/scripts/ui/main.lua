@@ -8,6 +8,7 @@ local menus = require("menus")
 local picker = require("picker")
 local thumb = require("thumb")
 local theme = require("theme")
+local library = require("library")
 
 local CONFIG = {
     -- Seconds of cursor inactivity before auto-hiding the HUD
@@ -48,6 +49,7 @@ local ui = {
     margins_applied = false,
 }
 
+local browsing = false
 local anim_timer = nil
 local hide_timer = nil
 local last_tick = mp.get_time()
@@ -61,7 +63,7 @@ end
 
 local function mark_dirty()
     ui.dirty = true
-    if anim_timer and not anim_timer:is_enabled() then
+    if not browsing and anim_timer and not anim_timer:is_enabled() then
         last_tick = mp.get_time()
         anim_timer:resume()
     end
@@ -490,6 +492,10 @@ mp.observe_property("mouse-pos", "native", function(_, v)
     ui.my = v.y or -1
     ui.hover = v.hover or false
     if not moved then return end
+    if browsing then
+        if ui.hover then library.hover(ui.mx, ui.my) end
+        return
+    end
 
     if not ui.layout then
         compute_layout()
@@ -540,4 +546,20 @@ anim_timer:kill()
 
 mp.observe_property("display-fps", "number", function(_, v)
     sync_anim_fps(v)
+end)
+
+library.init(function(active)
+    browsing = active
+    if active then
+        anim_timer:kill()
+        cancel_hide_timer()
+        ui.dragging, ui.drag_seek_pct = nil, nil
+        picker.close(true)
+        set_mouse_bindings(false)
+        gfx.hide_canvas(dock_canvas)
+        gfx.hide_canvas(preview_canvas)
+    else
+        update_hover()
+        wake()
+    end
 end)

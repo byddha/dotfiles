@@ -7,6 +7,7 @@ local cairo = ffi.load("libcairo.so.2")
 local pango = ffi.load("libpango-1.0.so.0")
 local pangocairo = ffi.load("libpangocairo-1.0.so.0")
 local gobject = ffi.load("libgobject-2.0.so.0")
+local fontconfig = ffi.load("libfontconfig.so.1")
 
 ffi.cdef[[
 typedef struct _cairo_surface cairo_surface_t;
@@ -85,6 +86,8 @@ void pango_font_description_free(PangoFontDescription *desc);
 void pango_layout_set_font_description(PangoLayout *layout, const PangoFontDescription *desc);
 void pango_layout_set_text(PangoLayout *layout, const char *text, int length);
 void pango_layout_set_width(PangoLayout *layout, int width);
+void pango_layout_set_alignment(PangoLayout *layout, int alignment);
+void pango_layout_set_wrap(PangoLayout *layout, int wrap);
 void pango_layout_set_ellipsize(PangoLayout *layout, PangoEllipsizeMode ellipsize);
 void pango_layout_get_pixel_size(PangoLayout *layout, int *width, int *height);
 void pango_cairo_show_layout(cairo_t *cr, PangoLayout *layout);
@@ -94,12 +97,18 @@ void pango_attr_list_insert(PangoAttrList *list, PangoAttribute *attr);
 void pango_layout_set_attributes(PangoLayout *layout, PangoAttrList *attrs);
 void pango_attr_list_unref(PangoAttrList *list);
 void g_object_unref(void *object);
+int FcConfigAppFontAddDir(void *config, const unsigned char *dir);
 
 int snprintf(char *str, size_t size, const char *format, ...);
 ]]
 
 local PANGO_SCALE = 1024
 local PI = math.pi
+
+local fonts_dir = mp.command_native({"expand-path", "~~/fonts"})
+if fonts_dir and fonts_dir:sub(1, 1) == "/" then
+    fontconfig.FcConfigAppFontAddDir(nil, fonts_dir)
+end
 
 local M = {
     cairo = cairo,
@@ -273,36 +282,46 @@ function M.draw_bgra_image(cr, buf, img_w, img_h, dx, dy, dw, dh, radius, alpha)
     cairo.cairo_surface_destroy(surf)
 end
 
-function M.measure_text(text, font_str, max_w, tabular)
-    local layout = pangocairo.pango_cairo_create_layout(scratch_cr)
+local function text_layout(cr, text, font_str, max_w, tabular, wrap)
+    local layout = pangocairo.pango_cairo_create_layout(cr)
     pango.pango_layout_set_font_description(layout, get_font_desc(font_str))
-    if tabular then
-        pango.pango_layout_set_attributes(layout, tnum_attrs)
-    end
+    if tabular then pango.pango_layout_set_attributes(layout, tnum_attrs) end
     pango.pango_layout_set_text(layout, text or "", -1)
     if max_w and max_w > 0 then
         pango.pango_layout_set_width(layout, math.floor(max_w * PANGO_SCALE))
-        pango.pango_layout_set_ellipsize(layout, pango.PANGO_ELLIPSIZE_END)
+        if wrap then
+            pango.pango_layout_set_wrap(layout, 2) -- PANGO_WRAP_WORD_CHAR
+        else
+            pango.pango_layout_set_ellipsize(layout, pango.PANGO_ELLIPSIZE_END)
+        end
     end
     pango.pango_layout_get_pixel_size(layout, size_w, size_h)
-    local tw, th = size_w[0], size_h[0]
+    return layout, size_w[0], size_h[0]
+end
+
+function M.measure_text(text, font_str, max_w, tabular)
+    local layout, w, h = text_layout(scratch_cr, text, font_str, max_w, tabular)
     gobject.g_object_unref(layout)
-    return tw, th
+    return w, h
+end
+
+-- Keep the entire title visible within a fixed-height, right-aligned area.
+function M.draw_title(cr, text, right, y, font_str, color, width, height)
+    local layout, _, h = text_layout(cr, text, font_str, width, false, true)
+    pango.pango_layout_set_alignment(layout, 2) -- PANGO_ALIGN_RIGHT
+    local scale = math.min(1, height / math.max(h, 1))
+    cairo.cairo_save(cr)
+    cairo.cairo_translate(cr, right, y)
+    cairo.cairo_scale(cr, scale, scale)
+    M.set_color(cr, color)
+    cairo.cairo_move_to(cr, -width, -h * 0.5)
+    pangocairo.pango_cairo_show_layout(cr, layout)
+    cairo.cairo_restore(cr)
+    gobject.g_object_unref(layout)
 end
 
 function M.draw_text(cr, text, x, y, font_str, color, alpha, max_w, align, tabular)
-    local layout = pangocairo.pango_cairo_create_layout(cr)
-    pango.pango_layout_set_font_description(layout, get_font_desc(font_str))
-    if tabular then
-        pango.pango_layout_set_attributes(layout, tnum_attrs)
-    end
-    pango.pango_layout_set_text(layout, text or "", -1)
-    if max_w and max_w > 0 then
-        pango.pango_layout_set_width(layout, math.floor(max_w * PANGO_SCALE))
-        pango.pango_layout_set_ellipsize(layout, pango.PANGO_ELLIPSIZE_END)
-    end
-    pango.pango_layout_get_pixel_size(layout, size_w, size_h)
-    local tw, th = size_w[0], size_h[0]
+    local layout, tw, th = text_layout(cr, text, font_str, max_w, tabular)
 
     local dx = x
     if align == "center" then
