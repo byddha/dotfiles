@@ -1,4 +1,4 @@
-From 2bcf0d52be899f1e528dbe74ea135e3b87b53aee Mon Sep 17 00:00:00 2001
+From f464e1ed9587546611f80cf6c7c0fab7f60bead8 Mon Sep 17 00:00:00 2001
 From: drzbida <55928036+drzbida@users.noreply.github.com>
 Date: Thu, 5 Nov 2026 00:34:53 +0200
 Subject: [PATCH 1/2] Leave tool calls that have not run out of the classifier
@@ -70,18 +70,18 @@ index fcbb72c..d78fe29 100644
 2.56.1
 
 
-From 694cbba9e42196a9daeba5c829e814addefbd9f7 Mon Sep 17 00:00:00 2001
+From e45743ecfdbbb8444d156750237150304c933106 Mon Sep 17 00:00:00 2001
 From: drzbida <55928036+drzbida@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 22:48:49 +0200
 Subject: [PATCH 2/2] Prompt user on classifier denial with blockedKind
  permission
 
 ---
- extensions/auto-mode/constants.ts |  2 +-
- extensions/auto-mode/extension.ts | 76 ++++++++++++++++++++++++--
- tests/hook-permissions.test.ts    | 91 +++++++++++++++++++++++++++++++
- tests/test-helpers.ts             |  6 ++
- 4 files changed, 169 insertions(+), 6 deletions(-)
+ extensions/auto-mode/constants.ts |   2 +-
+ extensions/auto-mode/extension.ts |  78 ++++++++++++++++++--
+ tests/hook-permissions.test.ts    | 119 ++++++++++++++++++++++++++++++
+ tests/test-helpers.ts             |   6 ++
+ 4 files changed, 199 insertions(+), 6 deletions(-)
 
 diff --git a/extensions/auto-mode/constants.ts b/extensions/auto-mode/constants.ts
 index 0476110..c5628c9 100644
@@ -97,7 +97,7 @@ index 0476110..c5628c9 100644
  
  export const CLASSIFIER_SYSTEM_PROMPT =
 diff --git a/extensions/auto-mode/extension.ts b/extensions/auto-mode/extension.ts
-index 3a9e63c..556dad4 100644
+index 3a9e63c..4c02eba 100644
 --- a/extensions/auto-mode/extension.ts
 +++ b/extensions/auto-mode/extension.ts
 @@ -331,14 +331,24 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
@@ -136,7 +136,7 @@ index 3a9e63c..556dad4 100644
        };
      }
  
-@@ -765,14 +775,70 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
+@@ -765,14 +775,72 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
          );
        }
  
@@ -166,33 +166,35 @@ index 3a9e63c..556dad4 100644
 +          "",
 +          `Classifier: ${decision.reason}`,
 +        ].join("\n");
-+        const choice = await ctx.ui.select(
-+          title,
-+          ["Allow once", "Deny", "Deny with note"],
-+          { signal: ctx.signal, blockedKind: "permission" },
-+        );
-+        if (choice === "Allow once") {
-+          state.classifierAllowed += 1;
-+          return allow(
-+            ctx,
-+            "classifier",
-+            `Approved by user after classifier denial: ${decision.reason}`,
-+            event.toolName,
-+            summary,
-+            logCtx,
-+          );
-+        }
-+        if (choice === "Deny with note") {
-+          const note = await ctx.ui.input(
-+            `Reason for denying ${event.toolName}`,
-+            "Tell the agent why or what to do instead",
++        while (!ctx.signal?.aborted) {
++          const choice = await ctx.ui.select(
++            title,
++            ["Allow once", "Deny", "Deny with note"],
 +            { signal: ctx.signal, blockedKind: "permission" },
 +          );
-+          const trimmed = note?.trim();
-+          if (trimmed) {
++          if (choice === "Allow once") {
++            state.classifierAllowed += 1;
++            return allow(
++              ctx,
++              "classifier",
++              `Approved by user after classifier denial: ${decision.reason}`,
++              event.toolName,
++              summary,
++              logCtx,
++            );
++          }
++          if (choice === "Deny with note") {
++            const note = await ctx.ui.input(
++              `Reason for denying ${event.toolName}`,
++              "Tell the agent why or what to do instead",
++              { signal: ctx.signal, blockedKind: "permission" },
++            );
++            const trimmed = note?.trim();
++            if (!trimmed) continue;
 +            userNote = trimmed;
 +            reason = `Denied by user: ${trimmed} (classifier: ${decision.reason})`;
 +          }
++          break;
 +        }
 +      }
 +
@@ -210,10 +212,10 @@ index 3a9e63c..556dad4 100644
  
      pi.registerTool({
 diff --git a/tests/hook-permissions.test.ts b/tests/hook-permissions.test.ts
-index bb47f11..ee38177 100644
+index bb47f11..fa6fcaf 100644
 --- a/tests/hook-permissions.test.ts
 +++ b/tests/hook-permissions.test.ts
-@@ -1293,3 +1293,94 @@ test("tool_call broad permissions.allow cannot bypass deterministic denies under
+@@ -1293,3 +1293,122 @@ test("tool_call broad permissions.allow cannot bypass deterministic denies under
  		else process.env.TMPDIR = previousTmpdir;
  	}
  });
@@ -284,6 +286,34 @@ index bb47f11..ee38177 100644
 +	assert.equal(result.block, true);
 +	assert.match(result.reason ?? "", /pushes to main/);
 +	assert.match(result.reason ?? "", /call the tool again so the permission prompt can appear/);
++});
++
++test("cancelling Deny with note returns to the permission selector", async () => {
++	const choices = ["Deny with note", "Allow once"];
++	let selectCount = 0;
++	let inputCount = 0;
++	const ctx = createFakeCtx();
++	ctx.ui.select = async () => {
++		selectCount += 1;
++		return choices.shift();
++	};
++	ctx.ui.input = async () => {
++		inputCount += 1;
++		return undefined;
++	};
++	const harness = await setupHookTest({
++		ctx,
++		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "pushes to main" }),
++	});
++
++	const result = await harness.emit("tool_call", {
++		toolName: "bash",
++		input: { command: "git push origin main" },
++	}, harness.ctx);
++
++	assert.equal(result, undefined);
++	assert.equal(selectCount, 2);
++	assert.equal(inputCount, 1);
 +});
 +
 +test("classifier deny fails closed without prompting when no UI is available", async () => {
