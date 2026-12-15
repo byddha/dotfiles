@@ -187,7 +187,11 @@ function M.back()
     notify()
 end
 
-function M.close()
+function M.close(immediate)
+    if immediate then
+        st.vis = 0
+        gfx.hide_canvas(canvas)
+    end
     if not st.open then return end
     st.open = false
     st.target_vis = 0.0
