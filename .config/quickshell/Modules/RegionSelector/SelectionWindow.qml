@@ -100,10 +100,9 @@ PanelWindow {
         if (coveringWindow)
             return [toRegion(coveringWindow)].filter(onScreen);
 
-        // Floating windows first (higher z-order), and among them smaller ones first
-        // (easier to target, likely on top)
+        // Prioritize smaller visible floating regions, matching the highlight cutouts.
         const area = w => w.size[0] * w.size[1];
-        return workspaceWindows.sort((a, b) => (!!b.floating - !!a.floating) || (a.floating ? area(a) - area(b) : 0)).map(toRegion).filter(onScreen);
+        return workspaceWindows.map(toRegion).filter(onScreen).sort((a, b) => (!!b.floating - !!a.floating) || (a.floating ? area(a) - area(b) : 0));
     }
 
     // Floating windows only (for computing cutouts in tiled windows)
