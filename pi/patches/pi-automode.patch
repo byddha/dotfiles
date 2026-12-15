@@ -1,0 +1,71 @@
+From 06efa9803123fffd3ba76c8e7f7070d16301fe4c Mon Sep 17 00:00:00 2001
+From: drzbida <55928036+drzbida@users.noreply.github.com>
+Date: Thu, 5 Nov 2026 00:34:53 +0200
+Subject: [PATCH] Leave tool calls that have not run out of the classifier
+ transcript
+
+Pi saves an assistant message before its tool calls run, so the call under
+review was listed as earlier history. The classifier then read a new file
+write as overwriting a file "already written" and blocked it as a
+modification of a pre-existing file.
+---
+ extensions/auto-mode/transcript.ts | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/extensions/auto-mode/transcript.ts b/extensions/auto-mode/transcript.ts
+index fcbb72c..d78fe29 100644
+--- a/extensions/auto-mode/transcript.ts
++++ b/extensions/auto-mode/transcript.ts
+@@ -32,6 +32,7 @@ function flattenUserContent(content: unknown): string {
+ }
+ 
+ function collectAssistantToolCalls(content: unknown): Array<{
++  id: string | undefined;
+   name: string;
+   input: unknown;
+ }> {
+@@ -42,6 +43,7 @@ function collectAssistantToolCalls(content: unknown): Array<{
+         block,
+       ): block is {
+         type: string;
++        id?: unknown;
+         name?: string;
+         arguments?: unknown;
+         input?: unknown;
+@@ -49,6 +51,7 @@ function collectAssistantToolCalls(content: unknown): Array<{
+     )
+     .filter((block) => block.type === "toolCall" || block.type === "tool_use")
+     .map((block) => ({
++      id: typeof block.id === "string" ? block.id : undefined,
+       name: String(block.name ?? "tool"),
+       input: "arguments" in block ? block.arguments : block.input,
+     }));
+@@ -93,6 +96,17 @@ function collectTranscriptEntries(ctx: ExtensionContext): TranscriptEntry[] {
+   };
+   const contextEntries = sessionManager.buildContextEntries?.() ??
+     sessionManager.getBranch();
++  // Pi saves an assistant message before its tool calls run, so the call under review and its
++  // not-yet-run siblings are already in the branch. Listing them would present them as history
++  // (a new file would read as "already written"); only calls that have a result are shown.
++  const answered = new Set<string>();
++  for (const entry of contextEntries) {
++    if (entry.type !== "message") continue;
++    const message = entry.message as { role?: string; toolCallId?: unknown };
++    if (message.role === "toolResult" && typeof message.toolCallId === "string") {
++      answered.add(message.toolCallId);
++    }
++  }
+ 
+   for (const [index, entry] of contextEntries.entries()) {
+     if (entry.type !== "message") continue;
+@@ -107,6 +121,7 @@ function collectTranscriptEntries(ctx: ExtensionContext): TranscriptEntry[] {
+     for (const [order, toolCall] of collectAssistantToolCalls(
+       message.content,
+     ).entries()) {
++      if (toolCall.id !== undefined && !answered.has(toolCall.id)) continue;
+       entries.push({
+         index,
+         order,
+-- 
+2.56.1
+

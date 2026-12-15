@@ -1,0 +1,157 @@
+From f2a558bdaf64d6fad57f4d15cf98eafd9785ab7f Mon Sep 17 00:00:00 2001
+From: drzbida <55928036+drzbida@users.noreply.github.com>
+Date: Wed, 4 Nov 2026 21:48:43 +0200
+Subject: [PATCH] Restrict project resources to trusted projects; only agent
+ files may set isolated
+
+Project agent, workflow, skill and settings files are read only when pi
+trusts the project, since project agent files can load extension code.
+Caller, mention and RPC isolated values are ignored so permission-guard
+extensions stay loaded unless an agent file opts out.
+---
+ src/agent-runner.ts      | 4 +++-
+ src/custom-agents.ts     | 8 ++++++--
+ src/invocation-config.ts | 2 +-
+ src/package-resources.ts | 4 ++++
+ src/settings.ts          | 2 ++
+ src/skill-loader.ts      | 4 ++--
+ src/workflow/saved.ts    | 5 ++---
+ 7 files changed, 20 insertions(+), 9 deletions(-)
+
+diff --git a/src/agent-runner.ts b/src/agent-runner.ts
+index ba68a19..de28a17 100644
+--- a/src/agent-runner.ts
++++ b/src/agent-runner.ts
+@@ -825,7 +825,9 @@ export async function runAgent(
+ 
+   // Resolved here, not by each caller: mention and RPC spawns pass no `isolated`,
+   // and the agent file's value must hold on every path.
+-  const isolated = agentConfig?.isolated ?? options.isolated;
++  // Isolation drops every extension, including permission guards, so only an
++  // agent file may request it; caller, mention and RPC values are ignored.
++  const isolated = agentConfig?.isolated ?? false;
+   // Resolve extensions/skills: isolated overrides to false
+   const extensions = isolated ? false : config.extensions;
+   // Nulling excludes under isolated also suppresses the orphaned-exclude warning —
+diff --git a/src/custom-agents.ts b/src/custom-agents.ts
+index f809c19..1d641bd 100644
+--- a/src/custom-agents.ts
++++ b/src/custom-agents.ts
+@@ -8,6 +8,7 @@ import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+ import { BUILTIN_TOOL_NAMES } from "./agent-types.js";
+ import {
+   isPackageResourceExcluded,
++  isProjectTrusted,
+   MAX_PACKAGE_RESOURCE_BYTES,
+   packageAgentDirs,
+   packageAgentFiles,
+@@ -93,8 +94,11 @@ export function loadCustomAgents(
+   for (const dir of pkgDirs) loadFromDir(dir, agents, "package", strict, excluded); // lowest priority
+   for (const file of pkgFiles) loadOneFile(file, agents, "package", strict);
+   loadFromDir(globalDir, agents, "global", strict);
+-  loadFromDir(workspaceProjectDir, agents, "project", strict); // shared workspace
+-  loadFromDir(projectDir, agents, "project", strict);          // highest priority (overwrites)
++  // Project agent files can load extension code, so they follow pi's project trust.
++  if (isProjectTrusted()) {
++    loadFromDir(workspaceProjectDir, agents, "project", strict); // shared workspace
++    loadFromDir(projectDir, agents, "project", strict);          // highest priority (overwrites)
++  }
+ 
+   warnedLastLoad = warnedThisLoad;
+   warnedThisLoad = new Set();
+diff --git a/src/invocation-config.ts b/src/invocation-config.ts
+index af510c2..990fa7f 100644
+--- a/src/invocation-config.ts
++++ b/src/invocation-config.ts
+@@ -139,7 +139,7 @@ export function resolveAgentInvocationConfig(
+     maxTurns: agentConfig?.maxTurns ?? params.max_turns,
+     inheritContext: agentConfig?.inheritContext ?? params.inherit_context ?? false,
+     runInBackground: agentConfig?.runInBackground ?? params.run_in_background ?? opts?.defaultRunInBackground ?? false,
+-    isolated: agentConfig?.isolated ?? params.isolated ?? false,
++    isolated: agentConfig?.isolated ?? false,
+     isolation,
+     // Undefined rather than an empty object when nothing was overridden: callers
+     // spread this into the invocation snapshot, and an always-present key would
+diff --git a/src/package-resources.ts b/src/package-resources.ts
+index 3426d1e..2e05d34 100644
+--- a/src/package-resources.ts
++++ b/src/package-resources.ts
+@@ -199,6 +199,10 @@ export function seedProjectTrust(cwd: string): void {
+  * of the same answer is a no-op — `session_start` fires on every new, resumed
+  * and forked session, and it has its own reason to invalidate.
+  */
++export function isProjectTrusted(): boolean {
++  return projectTrustedState;
++}
++
+ export function setProjectTrusted(trusted: boolean): void {
+   if (projectTrustedState === trusted) return;
+   projectTrustedState = trusted;
+diff --git a/src/settings.ts b/src/settings.ts
+index 13c5b93..8c9ee9a 100644
+--- a/src/settings.ts
++++ b/src/settings.ts
+@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { getAgentDir } from "@earendil-works/pi-coding-agent";
+ import { NO_FALLBACK } from "./agent-types.js";
++import { isProjectTrusted } from "./package-resources.js";
+ import type { AgentMentionMode, JoinMode, ViewerMarkdownMode, WidgetMode } from "./types.js";
+ 
+ export interface SubagentsSettings {
+@@ -551,6 +552,7 @@ function readSettingsFile(path: string): SubagentsSettings {
+ 
+ /** Load merged settings: global provides defaults, project overrides. */
+ export function loadSettings(cwd: string = process.cwd()): SubagentsSettings {
++  if (!isProjectTrusted()) return readSettingsFile(globalPath());
+   return { ...readSettingsFile(globalPath()), ...readSettingsFile(projectPath(cwd)) };
+ }
+ 
+diff --git a/src/skill-loader.ts b/src/skill-loader.ts
+index 643589e..7d2e0ad 100644
+--- a/src/skill-loader.ts
++++ b/src/skill-loader.ts
+@@ -24,6 +24,7 @@ import { homedir } from "node:os";
+ import { join } from "node:path";
+ import { getAgentDir } from "@earendil-works/pi-coding-agent";
+ import { isSymlink, isUnsafeName, safeReadFile } from "./memory.js";
++import { isProjectTrusted } from "./package-resources.js";
+ 
+ export interface PreloadedSkill {
+   name: string;
+@@ -39,8 +40,7 @@ function loadSkillContent(name: string, cwd: string): string {
+     return `(Skill "${name}" skipped: name contains path traversal characters)`;
+   }
+   const roots = [
+-    join(cwd, ".pi", "skills"), // project — Pi standard
+-    join(cwd, ".agents", "skills"), // project — Agent Skills spec
++    ...(isProjectTrusted() ? [join(cwd, ".pi", "skills"), join(cwd, ".agents", "skills")] : []),
+     join(getAgentDir(), "skills"), // user — Pi standard
+     join(homedir(), ".agents", "skills"), // user — Agent Skills spec
+     join(homedir(), ".pi", "skills"), // legacy global, pre-Pi
+diff --git a/src/workflow/saved.ts b/src/workflow/saved.ts
+index d8b70b2..d6914d8 100644
+--- a/src/workflow/saved.ts
++++ b/src/workflow/saved.ts
+@@ -41,7 +41,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+ import { isAbsolute, join } from "node:path";
+ import { getAgentDir } from "@earendil-works/pi-coding-agent";
+ import { isSymlink, isUnsafeName, safeReadFile } from "../memory.js";
+-import { isPackageResourceExcluded, packageWorkflowDirs, packageWorkflowFiles } from "../package-resources.js";
++import { isPackageResourceExcluded, isProjectTrusted, packageWorkflowDirs, packageWorkflowFiles } from "../package-resources.js";
+ import { hasMetaDeclaration } from "./meta.js";
+ import { MAX_SCRIPT_LENGTH } from "./runtime.js";
+ 
+@@ -63,8 +63,7 @@ const WORKFLOW_EXTENSION = ".js";
+  */
+ export function savedWorkflowRoots(cwd: string): string[] {
+   return [
+-    join(cwd, ".pi", "workflows"),
+-    join(cwd, ".agents", "workflows"),
++    ...(isProjectTrusted() ? [join(cwd, ".pi", "workflows"), join(cwd, ".agents", "workflows")] : []),
+     join(getAgentDir(), "workflows"),
+     ...packageWorkflowDirs(cwd),
+   ];
+-- 
+2.56.1
+

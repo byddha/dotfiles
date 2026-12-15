@@ -1,0 +1,13 @@
+{
+  "packages": [
+    "~/dotfiles/pi",
+    "packages/pi-automode",
+    "packages/pi-subagents"
+  ],
+  "defaultTools": [
+    "+grep",
+    "+find",
+    "+ls"
+  ],
+  "defaultProjectTrust": "never"
+}

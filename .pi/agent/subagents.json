@@ -1,0 +1,7 @@
+{
+  "workflowsEnabled": false,
+  "schedulingEnabled": false,
+  "worktreeIsolation": false,
+  "widgetMode": "off",
+  "fleetView": false
+}
