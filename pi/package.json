@@ -1,0 +1,25 @@
+{
+  "name": "bida-pi",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/background.js",
+      "./extensions/compact-tools.js",
+      "./extensions/statusline.js",
+      "./extensions/tui-chrome.js",
+      "./extensions/web-search.js",
+      "./extensions/working-status.js"
+    ],
+    "changelogPath": ""
+  },
+  "dependencies": {
+    "shiki": "4.6.0"
+  }
+}

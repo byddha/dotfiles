@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "loop_create",
+      "loop_list",
+      "loop_delete",
+      "bg_status",
+      "bg_kill"
+    ]
+  },
+  "autoMode": {
+    "classifierModel": "openai/gpt-6.1-terra",
+    "classifierReasoningLevel": "low",
+    "allowInsideWorkingDirectory": true,
+    "deniedPaths": [
+      "~/.pi/agent/auth.json",
+      "~/.codex/*",
+      "~/.ssh/*",
+      "~/.gnupg/*"
+    ],
+    "allow": [
+      "$defaults",
+      "Scratch files under /tmp: creating or overwriting files directly under /tmp to hold downloaded public data, API responses, or intermediate results for the current task is routine, even if a file with that name might already exist. This does not cover reading or sending secrets, or writing anywhere else."
+    ]
+  }
+}

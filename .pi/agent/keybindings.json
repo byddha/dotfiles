@@ -1,0 +1,8 @@
+{
+  "tui.editor.deleteWordBackward": [
+    "ctrl+backspace"
+  ],
+  "app.thinking.cycle": [
+    "alt+t"
+  ]
+}
