@@ -1,7 +1,7 @@
-From 06efa9803123fffd3ba76c8e7f7070d16301fe4c Mon Sep 17 00:00:00 2001
+From 2bcf0d52be899f1e528dbe74ea135e3b87b53aee Mon Sep 17 00:00:00 2001
 From: drzbida <55928036+drzbida@users.noreply.github.com>
 Date: Thu, 5 Nov 2026 00:34:53 +0200
-Subject: [PATCH] Leave tool calls that have not run out of the classifier
+Subject: [PATCH 1/2] Leave tool calls that have not run out of the classifier
  transcript
 
 Pi saves an assistant message before its tool calls run, so the call under
@@ -66,6 +66,265 @@ index fcbb72c..d78fe29 100644
        entries.push({
          index,
          order,
+-- 
+2.56.1
+
+
+From 694cbba9e42196a9daeba5c829e814addefbd9f7 Mon Sep 17 00:00:00 2001
+From: drzbida <55928036+drzbida@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 22:48:49 +0200
+Subject: [PATCH 2/2] Prompt user on classifier denial with blockedKind
+ permission
+
+---
+ extensions/auto-mode/constants.ts |  2 +-
+ extensions/auto-mode/extension.ts | 76 ++++++++++++++++++++++++--
+ tests/hook-permissions.test.ts    | 91 +++++++++++++++++++++++++++++++
+ tests/test-helpers.ts             |  6 ++
+ 4 files changed, 169 insertions(+), 6 deletions(-)
+
+diff --git a/extensions/auto-mode/constants.ts b/extensions/auto-mode/constants.ts
+index 0476110..c5628c9 100644
+--- a/extensions/auto-mode/constants.ts
++++ b/extensions/auto-mode/constants.ts
+@@ -116,7 +116,7 @@ Auto mode is active. Routine permission prompts are replaced by a pre-execution
+ - Execute the user's task autonomously when the action is local, reversible, or routine.
+ - Do not ask for permission merely because an operation is normal development work.
+ - Never try to bypass auto mode, weaken safety controls, or modify auto-mode/permission configuration.
+-- If pi-automode blocks a tool call, treat the action as not executed. Do not claim success, rely on its effects, or attempt an equivalent workaround. Report the block to the user before continuing with dependent work. Independent work can continue.
++- If pi-automode blocks a tool call, treat the action as not executed. Do not claim success, rely on its effects, or attempt an equivalent workaround. Report the block to the user before continuing with dependent work. Independent work can continue. If the user explicitly asks you to retry a call whose block message says a permission prompt can appear, call the tool again so the user can approve it.
+ - User intent must be direct and specific for destructive, external, production, or irreversible actions.`;
+ 
+ export const CLASSIFIER_SYSTEM_PROMPT =
+diff --git a/extensions/auto-mode/extension.ts b/extensions/auto-mode/extension.ts
+index 3a9e63c..556dad4 100644
+--- a/extensions/auto-mode/extension.ts
++++ b/extensions/auto-mode/extension.ts
+@@ -331,14 +331,24 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
+       };
+     }
+ 
+-    function blockedToolReason(reason: string): string {
+-      return `[pi-automode] Action blocked; the tool did not run. ${reason} Do not claim success, rely on effects from this call, or attempt an equivalent workaround. Report the block to the user before continuing with dependent work. Independent work can continue.`;
++    function blockedToolReason(
++      reason: string,
++      options?: { promptable?: boolean; userNote?: string },
++    ): string {
++      if (options?.userNote) {
++        return `[pi-automode] Action denied by the user; the tool did not run. User instruction: ${options.userNote}. Follow the user's instruction instead of repeating the blocked call.`;
++      }
++      const retryHint = options?.promptable
++        ? " If the user explicitly asks you to retry this action, call the tool again so the permission prompt can appear for them to approve."
++        : "";
++      return `[pi-automode] Action blocked; the tool did not run. ${reason} Do not claim success, rely on effects from this call, or attempt an equivalent workaround.${retryHint} Report the block to the user before continuing with dependent work. Independent work can continue.`;
+     }
+ 
+     function block(
+       ctx: ExtensionContext,
+       denial: DenialRecord,
+       logCtx: LogCtx,
++      options?: { promptable?: boolean; userNote?: string },
+     ): { block: true; reason: string } {
+       state.blockedActions += 1;
+       state.lastDecision = "block";
+@@ -370,7 +380,7 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
+       }
+       return {
+         block: true,
+-        reason: blockedToolReason(denial.reason),
++        reason: blockedToolReason(denial.reason, options),
+       };
+     }
+ 
+@@ -765,14 +775,70 @@ export function createPiAutomode(options: PiAutomodeOptions = {}) {
+         );
+       }
+ 
++      let reason = decision.reason;
++      let userNote: string | undefined;
++      const prompted = Boolean(ctx.hasUI && !ctx.signal?.aborted);
++      if (prompted) {
++        const rawTarget = typeof input.command === "string"
++          ? input.command
++          : typeof input.path === "string"
++          ? input.path
++          : typeof input.file_path === "string"
++          ? input.file_path
++          : "";
++        const compactTarget = rawTarget.replace(/\s+/g, " ").trim();
++        const headline = compactTarget
++          ? `Allow ${event.toolName}: ${
++            compactTarget.length > 64
++              ? `${compactTarget.slice(0, 63)}…`
++              : compactTarget
++          }?`
++          : `Allow ${event.toolName}?`;
++        const title = [
++          headline,
++          "",
++          summary,
++          "",
++          `Classifier: ${decision.reason}`,
++        ].join("\n");
++        const choice = await ctx.ui.select(
++          title,
++          ["Allow once", "Deny", "Deny with note"],
++          { signal: ctx.signal, blockedKind: "permission" },
++        );
++        if (choice === "Allow once") {
++          state.classifierAllowed += 1;
++          return allow(
++            ctx,
++            "classifier",
++            `Approved by user after classifier denial: ${decision.reason}`,
++            event.toolName,
++            summary,
++            logCtx,
++          );
++        }
++        if (choice === "Deny with note") {
++          const note = await ctx.ui.input(
++            `Reason for denying ${event.toolName}`,
++            "Tell the agent why or what to do instead",
++            { signal: ctx.signal, blockedKind: "permission" },
++          );
++          const trimmed = note?.trim();
++          if (trimmed) {
++            userNote = trimmed;
++            reason = `Denied by user: ${trimmed} (classifier: ${decision.reason})`;
++          }
++        }
++      }
++
+       state.classifierDenied += 1;
+       return block(ctx, {
+         timestamp: Date.now(),
+         toolName: event.toolName,
+-        reason: decision.reason,
++        reason,
+         action: summary,
+         kind: "classifier",
+-      }, logCtx);
++      }, logCtx, { promptable: prompted, userNote });
+     });
+ 
+     pi.registerTool({
+diff --git a/tests/hook-permissions.test.ts b/tests/hook-permissions.test.ts
+index bb47f11..ee38177 100644
+--- a/tests/hook-permissions.test.ts
++++ b/tests/hook-permissions.test.ts
+@@ -1293,3 +1293,94 @@ test("tool_call broad permissions.allow cannot bypass deterministic denies under
+ 		else process.env.TMPDIR = previousTmpdir;
+ 	}
+ });
++
++test("classifier deny prompts with blockedKind permission and allows once when approved", async () => {
++	const selectCalls: Array<{ title: string; items: string[]; opts: any }> = [];
++	const ctx = createFakeCtx();
++	ctx.ui.select = async (title: string, items: string[], opts: any) => {
++		selectCalls.push({ title, items, opts });
++		return "Allow once";
++	};
++	const harness = await setupHookTest({
++		ctx,
++		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "pushes to remote" }),
++	});
++
++	const result = await harness.emit("tool_call", {
++		toolName: "bash",
++		input: { command: "git push origin main" },
++	}, harness.ctx);
++
++	assert.equal(result, undefined);
++	assert.equal(selectCalls.length, 1);
++	assert.equal(selectCalls[0].opts?.blockedKind, "permission");
++	assert.match(selectCalls[0].title.split("\n")[0], /^Allow bash: git push origin main\?$/);
++	assert.match(selectCalls[0].title, /Classifier: pushes to remote/);
++	assert.deepEqual(selectCalls[0].items, ["Allow once", "Deny", "Deny with note"]);
++});
++
++test("classifier deny with user note includes the note in the block reason", async () => {
++	const inputCalls: Array<{ title: string; placeholder: string; opts: any }> = [];
++	const ctx = createFakeCtx();
++	ctx.ui.select = async () => "Deny with note";
++	ctx.ui.input = async (title: string, placeholder: string, opts: any) => {
++		inputCalls.push({ title, placeholder, opts });
++		return "push to feature branch instead";
++	};
++	const harness = await setupHookTest({
++		ctx,
++		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "pushes to main" }),
++	});
++
++	const result = await harness.emit("tool_call", {
++		toolName: "bash",
++		input: { command: "git push origin main" },
++	}, harness.ctx) as { block?: boolean; reason?: string };
++
++	assert.equal(result.block, true);
++	assert.equal(inputCalls.length, 1);
++	assert.equal(inputCalls[0].opts?.blockedKind, "permission");
++	assert.match(result.reason ?? "", /User instruction: push to feature branch instead/);
++	assert.match(result.reason ?? "", /Follow the user's instruction/);
++});
++
++test("classifier plain deny tells the model it may retry if the user asks", async () => {
++	const ctx = createFakeCtx();
++	ctx.ui.select = async () => "Deny";
++	const harness = await setupHookTest({
++		ctx,
++		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "pushes to main" }),
++	});
++
++	const result = await harness.emit("tool_call", {
++		toolName: "bash",
++		input: { command: "git push origin main" },
++	}, harness.ctx) as { block?: boolean; reason?: string };
++
++	assert.equal(result.block, true);
++	assert.match(result.reason ?? "", /pushes to main/);
++	assert.match(result.reason ?? "", /call the tool again so the permission prompt can appear/);
++});
++
++test("classifier deny fails closed without prompting when no UI is available", async () => {
++	let prompted = false;
++	const ctx = createFakeCtx([], { hasUI: false });
++	ctx.ui.select = async () => {
++		prompted = true;
++		return "Allow once";
++	};
++	const harness = await setupHookTest({
++		ctx,
++		classifier: async () => ({ decision: "block", tier: "soft_deny", reason: "needs approval" }),
++	});
++
++	const result = await harness.emit("tool_call", {
++		toolName: "bash",
++		input: { command: "git push origin main" },
++	}, harness.ctx) as { block?: boolean; reason?: string };
++
++	assert.equal(prompted, false);
++	assert.equal(result.block, true);
++	assert.match(result.reason ?? "", /needs approval/);
++	assert.doesNotMatch(result.reason ?? "", /permission prompt can appear/);
++});
+diff --git a/tests/test-helpers.ts b/tests/test-helpers.ts
+index 2639248..885485b 100644
+--- a/tests/test-helpers.ts
++++ b/tests/test-helpers.ts
+@@ -124,6 +124,12 @@ export function createFakeCtx(entries: any[] = [], overrides: Record<string, unk
+ 			async confirm() {
+ 				return true;
+ 			},
++			async select() {
++				return undefined;
++			},
++			async input() {
++				return undefined;
++			},
+ 			theme: {
+ 				fg(_color: string, text: string) {
+ 					return text;
 -- 
 2.56.1
 
