@@ -1,26 +1,36 @@
-import { TuiMainScreen, truncateToWidth } from "@earendil-works/pi-tui";
+import { CURSOR_MARKER, TuiMainScreen, truncateToWidth } from "@earendil-works/pi-tui";
 import { disposeAll, patch } from "./prototype-patch.js";
 
 // Reapply faint after ANSI style resets while retaining the text's colors.
-// Faint fades only foregrounds, but a powerline separator's foreground stands
-// in for a segment background, so keep separators at normal intensity.
 export function dimBackdropLine(line) {
   if (!line || line.includes("\x1b_G") || line.includes("\x1b]1337;File=")) return line;
-  return "\x1b[2m" + line.replace(/\x1b\[[0-9;:]*m/g, "$&\x1b[2m")
-    .replace(/[-]/g, "\x1b[22m$&\x1b[2m") + "\x1b[22m";
+  return "\x1b[2m" + line.replace(/\x1b\[[0-9;:]*m/g, "$&\x1b[2m") + "\x1b[22m";
 }
 
-// Pi 1.5 appends autocomplete rows to the editor. Extract them into an overlay
-// so neither the editor nor the transcript changes height when the menu opens.
-// renderedAutocompleteHeight is internal: recheck this adapter after upgrades.
-export function floatAutocompleteAbove(editor, tui, theme) {
+export function compactEditorDock(root, editorContainer) {
+  const entry = root.children.flatMap(child => child.entries ?? []).find(item => item.component === editorContainer);
+  if (!entry || entry.minSize !== 3) throw new Error("tui-chrome: expected the native three-row fullscreen editor slot");
+  entry.minSize = 2;
+  return () => { entry.minSize = 3; };
+}
+
+// Pi appends autocomplete rows after the native bottom border. Detach those rows
+// before stripping the borders so the menu does not change the composer's height.
+export function floatAutocompleteAbove(editor, tui, theme, getTheme) {
   if (!("renderedAutocompleteHeight" in editor)) {
     throw new Error("autocomplete-above: editor.renderedAutocompleteHeight is unavailable");
   }
   let handle;
   let menuOptions;
   let editorHeight = 0;
+  let inputOffset = 0;
+  let hiddenBelow = 0;
+  let firstInputRow = 0;
+  let composerTop = 0;
+  let composerRows = 0;
   let menuLines = [];
+  const gutter = width => width >= 5 ? 2 : 0;
+  const nativeMouse = editor.handleMouse.bind(editor);
   let editorContainer;
   let restoreContainer;
   let dialog;
@@ -83,8 +93,7 @@ export function floatAutocompleteAbove(editor, tui, theme) {
   }
   const overlay = {
     render(width) {
-      if (width < 5) return menuLines.map(line => truncateToWidth(line, width, "", true));
-      return frame(editor.autocompleteList.render(width - 4), width);
+      return frame(editor.autocompleteList.render(width < 5 ? width : width - 4), width);
     },
     invalidate() {},
     handleMouse(event) {
@@ -92,12 +101,13 @@ export function floatAutocompleteAbove(editor, tui, theme) {
       if (framed && (event.y === 0 || event.y > menuLines.length || event.x < 2 || event.x >= event.width - 2)) {
         return { handled: true, focus: false };
       }
+      const menuWidth = event.width - (framed ? 4 : 0);
       const padding = editor.getPaddingX();
-      const result = editor.handleMouse({
+      const result = nativeMouse({
         ...event,
         x: event.x - (framed ? 2 : 0) + padding,
-        y: editorHeight + event.y - (framed ? 1 : 0),
-        width: event.width - (framed ? 4 : 0) + 2 * padding,
+        y: editor.renderedVisibleLineCount + 2 + event.y - (framed ? 1 : 0),
+        width: menuWidth + 2 * padding,
       });
       // The overlay is noncapturing; keyboard focus remains with the editor.
       return result ? { ...result, focus: false } : undefined;
@@ -180,22 +190,57 @@ export function floatAutocompleteAbove(editor, tui, theme) {
 
   const restoreEditor = patch("autocomplete-above", editor, {
     replace: {
+      renderTopBorder: () => function (width) {
+        return this.embedWorkingStatus && this.workingStatusIndicator ? this.workingStatusIndicator.renderInBorder(width) : "";
+      },
+      renderBottomBorder: () => function (_width, hidden) {
+        hiddenBelow = hidden;
+        return "";
+      },
       render: (render) => function (width) {
         installDialogAdapter();
-        const lines = render.call(this, width);
+        const inset = gutter(width);
+        const lines = render.call(this, width - inset);
         const height = this.renderedAutocompleteHeight;
-        const menuOpen = Number.isInteger(height) && height > 0 && height <= lines.length - 3;
-        editorHeight = menuOpen ? lines.length - height : lines.length;
-        if (!menuOpen || !hasEditorFocus()) {
+        const bottom = lines.length - height - 1;
+        const [top] = lines;
+        inputOffset = Number(Boolean(top));
+        const activeTheme = getTheme();
+        const input = lines.slice(1, bottom);
+        // Slice the native viewport without changing the editor's cursor or scroll state.
+        const cursor = input.findIndex(line => line.includes(CURSOR_MARKER));
+        firstInputRow = Math.max(0, Math.min(composerTop - this.scrollOffset, input.length - 2));
+        if (cursor >= 0) firstInputRow = Math.max(cursor - 1, Math.min(firstInputRow, cursor));
+        composerTop = this.scrollOffset + firstInputRow;
+        const visible = input.slice(firstInputRow, firstInputRow + 2);
+        composerRows = visible.length;
+        const body = visible.map((line, i) => {
+          if (!inset) return line;
+          const up = i === 0 && composerTop > 0;
+          const down = i === 1 && (firstInputRow + 2 < input.length || hiddenBelow > 0);
+          const marker = up ? "↑ " : down ? "↓ " : i === 0 ? "❯ " : "│ ";
+          return activeTheme.fg(marker === "❯ " && hasEditorFocus() ? "accent" : "dim", marker) + line;
+        });
+        if (composerRows === 1) body.push("");
+        if (top) body.unshift(" ".repeat(inset) + top);
+        editorHeight = body.length;
+        if (!height || !hasEditorFocus()) {
           hideMenu();
-          return lines.slice(0, editorHeight);
+        } else {
+          menuLines = lines.slice(bottom + 1);
+          if (!handle) {
+            menuOptions = { row: 0, col: 0, width: "100%", nonCapturing: true };
+            handle = tui.showOverlay(overlay, menuOptions);
+          }
         }
-        menuLines = lines.slice(editorHeight);
-        if (!handle) {
-          menuOptions = { row: 0, col: 0, width: "100%", nonCapturing: true };
-          handle = tui.showOverlay(overlay, menuOptions);
-        }
-        return lines.slice(0, editorHeight);
+        return body;
+      },
+      handleMouse: () => function (event) {
+        const inset = gutter(event.width);
+        const row = event.y - inputOffset;
+        if (row >= composerRows) return;
+        return nativeMouse({ ...event, x: Math.max(0, event.x - inset), width: event.width - inset,
+          y: row < 0 ? 0 : row + firstInputRow + 1 });
       },
     },
   });
