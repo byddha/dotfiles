@@ -8,6 +8,7 @@ import { createActionToast } from "../lib/action-toast.js";
 import { createNvimOpener } from "../lib/editor-open.js";
 import { installLinkHover } from "../lib/link-hover.js";
 import { disposeAll } from "../lib/prototype-patch.js";
+import { bindInteractiveLayout, installTranscript } from "../lib/transcript.js";
 
 // The only owner of the editor slot. Pi builds a new editor on every
 // setEditorComponent call, so features that need the TUI are installed here once
@@ -16,6 +17,7 @@ export default function tuiChrome(pi) {
   const pointerSupported = process.env.TERM_PROGRAM?.toLowerCase() === "ghostty"
     || process.env.TERM === "xterm-ghostty";
   let teardown;
+  let layoutDisposers = [];
   let toast;
   const uninstall = () => {
     const run = teardown;
@@ -27,11 +29,11 @@ export default function tuiChrome(pi) {
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
     const previous = ctx.ui.getEditorComponent();
-    ctx.ui.setEditorComponent((tui, theme, keybindings) => {
+    const getTheme = () => ctx.ui.theme;
+    const editorFactory = (tui, theme, keybindings) => {
       uninstall();
       const editor = previous ? previous(tui, theme, keybindings)
         : new CustomEditor(tui, theme, keybindings, { embedWorkingStatus: true });
-      const getTheme = () => ctx.ui.theme;
       const pointer = {};
       const actionToast = createActionToast(tui, getTheme);
       const opener = createNvimOpener({ stat, spawn, feedback: (text, tone, point) => actionToast.show(text, tone, point) });
@@ -54,9 +56,23 @@ export default function tuiChrome(pi) {
       toast = actionToast;
       teardown = () => disposeAll("tui-chrome", disposers.toReversed());
       return editor;
+    };
+    bindInteractiveLayout(() => ctx.ui.setEditorComponent(editorFactory), (chat, root, editorContainer) => {
+      disposeAll("tui-chrome", layoutDisposers);
+      layoutDisposers = [];
+      try {
+        layoutDisposers.push(installTranscript(chat, getTheme));
+      } catch (error) {
+        disposeAll("tui-chrome", layoutDisposers);
+        layoutDisposers = [];
+        throw error;
+      }
     });
   });
-  pi.on("session_shutdown", uninstall);
+  pi.on("session_shutdown", () => {
+    disposeAll("tui-chrome", [uninstall, ...layoutDisposers]);
+    layoutDisposers = [];
+  });
 
   pi.registerCommand("copy-code", {
     description: "Copy a code block from the latest assistant message",

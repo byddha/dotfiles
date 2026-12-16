@@ -5,6 +5,8 @@ import { alias, importPkg } from "./pi-runtime.mjs";
 
 const extension = await importPkg("extensions/compact-tools.js");
 const { createCodeHighlighter } = await importPkg("lib/shiki.js");
+const { installTranscript } = await importPkg("lib/transcript.js");
+const { installCodePanels } = await importPkg("lib/code-panels.js");
 const host = await import(pathToFileURL(alias["@earendil-works/pi-coding-agent"]));
 const { Container, Text, getCapabilities, setCapabilities, stripTerminalSequences, visibleWidth } = await import(pathToFileURL(alias["@earendil-works/pi-tui"]));
 const { theme, getThemeByName, setThemeInstance } = await import(new URL("./modes/interactive/theme/theme.js", pathToFileURL(alias["@earendil-works/pi-coding-agent"])));
@@ -65,25 +67,78 @@ function click(component, y = 0) {
   return component.handleMouse({ type: "click", button: "left", x: 5, y, screenX: 5, screenY: y, width: 100, height: component.render(100).length });
 }
 
-test("single-line tools have a distinct neutral surface and Nerd Font icons", (t) => {
+test("single-line tools use text labels, status, and expansion markers", (t) => {
   const f = fixture(t);
-  for (const [name, args, output, icon] of [
-    ["read", { path: "/tmp/example.json" }, '{"hello": true}', ""],
-    ["write", { path: "/tmp/example.json", content: "a\nb" }, "Written", ""],
-    ["ls", { path: "/tmp" }, "a.js\nb.js", ""],
-    ["find", { pattern: "*.js", path: "/tmp" }, "a.js", ""],
-    ["grep", { pattern: "hello", path: "/tmp" }, "a.js:1: hello", ""],
+  for (const [name, args, output, label] of [
+    ["read", { path: "/tmp/example.json", offset: 2, limit: 3 }, '{"hello": true}', "Read /tmp/example.json · 2–4"],
+    ["write", { path: "/tmp/example.json", content: "a\nb" }, "Written", "Write /tmp/example.json"],
+    ["ls", { path: "/tmp" }, "a.js\nb.js", "List /tmp"],
+    ["find", { pattern: "*.js", path: "/tmp" }, "a.js", 'Find "*.js" · /tmp'],
+    ["grep", { pattern: "hello", path: "/tmp" }, "a.js:1: hello", 'Grep "hello" · /tmp'],
   ]) {
     const component = f.tool(name, args);
     component.updateResult(result(output));
     const lines = component.render(100);
     assert.equal(lines.length, 1, name);
-    assert.ok(stripTerminalSequences(lines[0]).includes(icon), name);
-    assert.ok(stripTerminalSequences(lines[0]).includes("✓"), name);
+    assert.ok(stripTerminalSequences(lines[0]).includes(`▸ ✓ ${label}`), name);
     assert.ok(lines[0].includes("\x1b[48;"), name);
     assert.match(lines[0], /\x1b\[(?:\d+;)*1(?:;\d+)*m/, name);
     if (name === "read") assert.ok(!stripTerminalSequences(lines[0]).includes(output));
   }
+});
+
+test("tool runs bridge empty assistant messages, retain a rail through details, and update after a split", (t) => {
+  const f = fixture(t);
+  const chat = new Container();
+  t.after(installTranscript(chat, () => theme));
+  const first = f.tool("bash", { command: "first" });
+  first.updateResult(result("first output"));
+  const last = f.tool("bash", { command: "last" });
+  last.updateResult(result("last output"));
+  const edit = f.tool("edit", { path: "/tmp/example.js", edits: [{ oldText: "old", newText: "new" }] });
+  edit.updateResult(result("Edited", { diff: "-1 old\n+1 new" }));
+  const assistant = new host.AssistantMessageComponent();
+  for (const component of [first, assistant, edit, last]) chat.addChild(component);
+  const lines = plain(chat);
+  assert.match(lines[0], /^┌▸ ✓ Bash first/);
+  assert.match(lines[1], /^├▾ ✓ Edit/);
+  assert.match(lines[2], /^│/);
+  assert.match(lines.at(-3), /^└▾ ✓ Bash last/);
+  assert.ok(lines.at(-1).includes("last output"));
+  assert.ok(!lines.join("\n").includes("first output"));
+  assert.equal(click(chat).handled, true);
+  assert.match(plain(chat).find((line) => line.includes("first output")), /^│/);
+  first.setExpanded(false);
+  assistant.updateContent({ content: [{ type: "text", text: "Working on it" }], stopReason: "toolUse" });
+  const split = plain(chat);
+  assert.match(split[0], /^ ▾ ✓ Bash first/);
+  assert.ok(split.some((line) => line.startsWith("Pi ") && line.includes("Working on it")));
+  assert.ok(split.some((line) => line.startsWith("┌▾ ✓ Edit")));
+  for (const width of [1, 2, 4, 8, 24, 80]) {
+    assert.ok(chat.render(width).every((line) => visibleWidth(line) <= width));
+  }
+});
+
+test("role labels and separators preserve Markdown Copy hit targets", (t) => {
+  const chat = new Container();
+  const copied = [];
+  t.after(installTranscript(chat, () => theme));
+  t.after(installCodePanels(() => theme, (text) => copied.push(text), () => {}));
+  const code = "```text\n你好 👋\n```";
+  chat.addChild(new host.UserMessageComponent(`Prompt\n\n${code}`));
+  chat.addChild(new host.AssistantMessageComponent({ content: [{ type: "text", text: `Response\n\n${code}` }], stopReason: "stop" }));
+  chat.addChild(new host.UserMessageComponent("Follow-up"));
+  const lines = plain(chat);
+  assert.match(lines[0], /^❯ Prompt/);
+  assert.ok(lines.some((line) => line.startsWith("Pi Response")));
+  assert.equal(lines.at(-2), "─".repeat(100));
+  assert.match(lines.at(-1), /^❯ Follow-up/);
+  for (const [y, line] of lines.entries()) {
+    const x = line.indexOf("Copy");
+    if (x < 0) continue;
+    assert.equal(chat.handleMouse({ type: "click", button: "left", x, y, screenX: x, screenY: y, width: 100, height: lines.length }).handled, true);
+  }
+  assert.deepEqual(copied, ["你好 👋", "你好 👋"]);
 });
 
 test("native click and expansion preserve the full command and all output", (t) => {
@@ -240,7 +295,7 @@ test("both shells preview two command lines and the final three output lines", (
     const lines = plain(component);
     const text = lines.join("\n");
     assert.equal(lines.length, 8);
-    assert.match(lines[0], /✓.*.*Run sample/);
+    assert.ok(lines[0].includes(`▾ ✓ ${name === "bash" ? "Bash" : "PowerShell"} Run sample`));
     assert.ok(lines[1].includes(name === "bash" ? "$ command-line-0" : "PS> command-line-0"));
     assert.ok(text.includes("command-line-1"));
     assert.ok(!text.includes("command-line-2"));
@@ -274,7 +329,7 @@ test("shell previews update during streaming and reserve no blank output area", 
   component.markExecutionStarted();
   component.updateResult(result(""), true);
   assert.equal(component.render(80).length, 2);
-  assert.match(plain(component)[0], /●.*powershell/);
+  assert.match(plain(component)[0], /● PowerShell Get-Process/);
   assert.match(plain(component)[1], /PS> Get-Process/);
   component.updateResult(result("first-frame"), true);
   assert.ok(plain(component).join("\n").includes("first-frame"));

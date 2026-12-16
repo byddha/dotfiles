@@ -4,17 +4,17 @@ import { resolveEditTarget } from "../lib/editor-open.js";
 import { patch } from "../lib/prototype-patch.js";
 import { createCodeHighlighter } from "../lib/shiki.js";
 import { terminalBackground } from "../lib/terminal.js";
-import { ToolExecutionComponent, truncateToVisualLines } from "@earendil-works/pi-coding-agent";
+import { compactToolState as STATE, isImageLine } from "../lib/transcript.js";
+import { formatReadLineRange, ToolExecutionComponent, truncateToVisualLines } from "@earendil-works/pi-coding-agent";
 import {
   Box, Container, mixColors, replaceControlCharacters,
   sliceByColumn, truncateToWidth, visibleWidth,
 } from "@earendil-works/pi-tui";
 
-const STATE = Symbol("compact-tools");
 const OPEN = "↗ Open";
-const ICONS = {
-  bash: "", powershell: "", read: "", write: "",
-  edit: "", ls: "", find: "", grep: "",
+const LABELS = {
+  bash: "Bash", powershell: "PowerShell", read: "Read", write: "Write",
+  edit: "Edit", ls: "List", find: "Find", grep: "Grep",
 };
 const backgrounds = new WeakMap();
 
@@ -36,15 +36,15 @@ function argumentLabel(args, key, context) {
 function toolTarget(name, args, context) {
   if (name === "bash" || name === "powershell") {
     if (typeof args?.description === "string" && args.description.trim()) return singleLine(args.description);
-    return name;
+    return singleLine(argumentLabel(args, "command", context));
   }
   if (name === "find" || name === "grep") {
     const pattern = typeof args?.pattern === "string" ? JSON.stringify(args.pattern) : argumentLabel(args, "pattern", context);
     const path = args?.path === undefined ? "." : argumentLabel(args, "path", context);
-    return singleLine(`${pattern} in ${shortPath(path)}`);
+    return singleLine(`${pattern} · ${shortPath(path)}`);
   }
   const path = name === "ls" && args?.path === undefined ? "." : argumentLabel(args, "path", context);
-  const range = name === "read" && args?.offset !== undefined ? `:${args.offset}` : "";
+  const range = name === "read" ? formatReadLineRange(args?.offset, args?.limit).replace(":", " · ").replace("-", "–") : "";
   return singleLine(shortPath(path) + range);
 }
 
@@ -164,12 +164,13 @@ function detailTheme(theme) {
   });
 }
 
-function detailBox(component, theme, outputPad) {
+function detailBox(component, theme, outputPad, visible = () => true) {
   const box = new Box(0, 0, (text) => theme.bg("toolSuccessBg", text));
   box.addChild(component);
   let padding;
   return {
     render(width) {
+      if (!visible()) return [];
       const next = Math.min(outputPad + 1, Math.floor((width - 1) / 2));
       if (next !== padding) {
         padding = next;
@@ -207,16 +208,24 @@ function shellPreview(text, maxLines, keep, theme, context) {
   };
 }
 
+function shellDetails(name, context, state) {
+  return (name === "bash" || name === "powershell")
+    && (state.branch === undefined || state.branch === "└" || context.isPartial || context.isError);
+}
+
 function compactRow(name, args, theme, context, state, clock, actions) {
   let openX;
   return {
     render(width) {
-      const pad = Math.min(context.outputPad, Math.floor((width - 1) / 2));
+      const pad = state.branch ? 0 : Math.min(context.outputPad, Math.floor((width - 1) / 2));
       const available = width - pad * 2;
       const running = context.isPartial;
       const status = context.isError ? "✕" : running ? context.executionStarted ? "●" : "○" : "✓";
       const statusColor = context.isError ? "error" : running && context.executionStarted ? "accent" : "dim";
-      const prefix = theme.fg(statusColor, status) + "  " + theme.fg("accent", ICONS[name]) + "  ";
+      const detailed = context.expanded || state.alwaysExpanded || shellDetails(name, context, state);
+      const arrow = theme.fg(detailed ? "accent" : "muted", detailed ? "▾" : "▸");
+      const title = theme.style(LABELS[name], { fg: detailed ? "accent" : "toolTitle", bold: true });
+      const prefix = `${arrow} ${theme.fg(statusColor, status)} ${title} `;
       const summary = running ? { text: "", color: "muted" } : state.summary;
       const elapsed = clock.elapsed(context);
       const duration = elapsed !== undefined && (running || name === "bash" || name === "powershell") ? durationText(elapsed) : "";
@@ -228,12 +237,12 @@ function compactRow(name, args, theme, context, state, clock, actions) {
       const rightWidth = Math.min(visibleWidth(right), Math.max(0, Math.min(Math.floor(mainWidth / 2), mainWidth - visibleWidth(prefix) - 2)));
       const leftWidth = Math.max(0, mainWidth - visibleWidth(prefix) - (rightWidth ? rightWidth + 2 : 0));
       const label = middleEllipsis(toolTarget(name, args, context), leftWidth);
-      const left = prefix + theme.style(label, { fg: "toolTitle", bold: true });
+      const left = prefix + theme.fg(detailed ? "toolTitle" : "muted", label);
       const gap = " ".repeat(Math.max(0, mainWidth - visibleWidth(left) - rightWidth));
       const main = left + gap + theme.fg(summary.color, truncateToWidth(right, rightWidth, "…"));
       const line = truncateToWidth(main, mainWidth, "", true) + (showOpen ? "  " + theme.fg("accent", OPEN) : "");
       openX = showOpen ? width - pad - visibleWidth(OPEN) : undefined;
-      return [theme.style(" ".repeat(pad) + line + " ".repeat(pad), { bg: surfaceColors(theme).header })];
+      return [state.branch ? line : theme.style(" ".repeat(pad) + line + " ".repeat(pad), { bg: surfaceColors(theme).header })];
     },
     invalidate() {},
     handleMouse(event) {
@@ -262,6 +271,7 @@ export function createCompactRenderers(name, native, clock, highlighter, actions
       clock.track(context);
       if (!context.state[STATE]) context.state[STATE] = { nativeState: {}, alwaysExpanded: name === "edit", summary: { text: "", color: "muted" } };
       const state = context.state[STATE];
+      state.rail = (glyph) => theme.fg("muted", glyph);
       const container = new Container();
       container.addChild(compactRow(name, args, theme, context, state, clock, actions));
       const styled = detailTheme(theme);
@@ -276,7 +286,8 @@ export function createCompactRenderers(name, native, clock, highlighter, actions
       } else if (shell) {
         const command = typeof args?.command === "string" ? args.command : argumentLabel(args, "command", context);
         const prompt = name === "powershell" ? "PS> " : "$ ";
-        container.addChild(detailBox(shellPreview(prompt + command, 2, "start", theme, context), styled, context.outputPad));
+        container.addChild(detailBox(shellPreview(prompt + command, 2, "start", theme, context), styled, context.outputPad,
+          () => shellDetails(name, context, state)));
       }
       return container;
     },
@@ -288,7 +299,8 @@ export function createCompactRenderers(name, native, clock, highlighter, actions
       const expanded = options.expanded || state.alwaysExpanded;
       if (!expanded) {
         if (name !== "bash" && name !== "powershell") return new Container();
-        return detailBox(shellPreview(textOutput(result).trimEnd(), 3, "end", theme, context), styled, context.outputPad);
+        return detailBox(shellPreview(textOutput(result).trimEnd(), 3, "end", theme, context), styled, context.outputPad,
+          () => shellDetails(name, context, state));
       }
       if (name === "edit" && !context.isError && typeof result.details?.diff === "string") {
         const diff = result.details.diff;
@@ -317,16 +329,24 @@ export function createCompactRenderers(name, native, clock, highlighter, actions
 export function installCompactSpacing() {
   return patch("compact-tools", ToolExecutionComponent.prototype, { replace: {
     render: (render) => function (width) {
-      const lines = render.call(this, width);
       const state = this.rendererState[STATE];
-      if (!state) return lines;
+      const inset = state?.branch && width > 1 ? 1 : 0;
+      const lines = render.call(this, width - inset);
+      if (!state || !lines.length) return lines;
       if (lines[0] !== "") throw new Error("compact-tools: expected the native tool shell's leading spacer");
-      return this.expanded || state.alwaysExpanded ? lines.slice(1) : lines.slice(1, this.selfRenderHeight + 1);
+      const content = lines.slice(1, this.expanded || state.alwaysExpanded ? undefined : this.selfRenderHeight + 1);
+      if (!inset) return content;
+      const { branch } = state;
+      return content.map((line, i) => isImageLine(line) ? line
+        : state.rail(i === 0 ? branch : branch === "└" ? " " : "│") + line);
     },
     handleMouse: (handleMouse) => function (event) {
       const state = this.rendererState[STATE];
-      if (state?.alwaysExpanded) return this.callRendererComponent.handleMouse(event);
-      return handleMouse.call(this, state ? { ...event, y: event.y + 1 } : event);
+      if (!state) return handleMouse.call(this, event);
+      const inset = state.branch && event.width > 1 ? 1 : 0;
+      const local = { ...event, x: event.x - inset, width: event.width - inset };
+      if (state.alwaysExpanded) return this.callRendererComponent.handleMouse(local);
+      return handleMouse.call(this, { ...local, y: event.y + 1 });
     },
   } });
 }
@@ -343,7 +363,7 @@ export default async function compactTools(pi) {
   };
   pi.registerToolRenderer((name, next) => {
     const native = next();
-    return Object.hasOwn(ICONS, name) ? createCompactRenderers(name, native, clock, highlighter, actions) : native;
+    return Object.hasOwn(LABELS, name) ? createCompactRenderers(name, native, clock, highlighter, actions) : native;
   });
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
