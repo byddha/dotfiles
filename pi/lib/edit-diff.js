@@ -1,8 +1,18 @@
 import { getLanguageFromPath } from "@earendil-works/pi-coding-agent";
-import { backgroundAnsi, getTerminalColorMode, mixColors, replaceControlCharacters, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { backgroundAnsi, getTerminalColorMode, mixColors, parseColor, replaceControlCharacters, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { terminalBackground } from "./terminal.js";
 
 const SPLIT_WIDTH = 120;
+const CHANGE_COLORS = {
+  dark: {
+    add: { marker: parseColor("#8AB4F8"), fill: parseColor("#041E49") },
+    remove: { marker: parseColor("#F28B82"), fill: parseColor("#3C0000") },
+  },
+  light: {
+    add: { marker: parseColor("#174EA6"), fill: parseColor("#D2E3FC") },
+    remove: { marker: parseColor("#A12622"), fill: parseColor("#FCE8E6") },
+  },
+};
 
 export function parseEditDiff(diff) {
   if (typeof diff !== "string") throw new TypeError("edit-diff: diff must be a string");
@@ -81,32 +91,32 @@ function padded(text, width) {
   return line + " ".repeat(Math.max(0, width - visibleWidth(line)));
 }
 
-function diffBackgrounds(theme) {
+function diffColors(theme) {
   const mode = getTerminalColorMode();
   const body = mixColors(terminalBackground(), theme.colors.text, 0.05, "srgb");
-  return {
-    body: backgroundAnsi(body, mode),
-    remove: backgroundAnsi(mixColors(body, theme.colors.toolDiffRemoved, 0.16, "srgb"), mode),
-    add: backgroundAnsi(mixColors(body, theme.colors.toolDiffAdded, 0.16, "srgb"), mode),
-  };
+  const change = ({ marker, fill }) => ({
+    fg: marker,
+    bg: backgroundAnsi(theme.appearance === "dark" ? fill : mixColors(body, fill, 0.9, "srgb"), mode),
+  });
+  const { add, remove } = CHANGE_COLORS[theme.appearance];
+  return { body: backgroundAnsi(body, mode), remove: change(remove), add: change(add) };
 }
 
-function codeCell(row, side, width, digits, theme, backgrounds) {
+function codeCell(row, side, width, digits, theme, palette) {
   if (!row) return [" ".repeat(width)];
-  const changed = row.type !== "context";
-  const background = backgrounds[row.type];
+  const change = palette[row.type];
   // The enclosing Box does not restore its background after resets inside a child.
-  const shade = (line) => changed
-    ? background + line.replace(/\x1b\[(?:0|49)?m/g, `$&${background}`) + backgrounds.body
+  const shade = (line) => change
+    ? change.bg + line.replace(/\x1b\[(?:0|49)?m/g, `$&${change.bg}`) + palette.body
     : line;
   const mark = row.type === "remove" ? "−" : row.type === "add" ? "+" : " ";
-  const color = changed ? row.type === "remove" ? "toolDiffRemoved" : "toolDiffAdded" : "dim";
   const gutter = `${mark}${String(row[`${side}Number`]).padStart(digits)} `;
-  if (width <= gutter.length) return [shade(padded(theme.fg(color, gutter), width))];
+  const styledGutter = theme.style(gutter, { fg: change?.fg ?? "dim" });
+  if (width <= gutter.length) return [shade(padded(styledGutter, width))];
   const contentWidth = width - gutter.length;
   const code = row[`${side}Code`];
   return wrapTextWithAnsi(code, contentWidth).map((line, index) => {
-    const prefix = index === 0 ? theme.fg(color, gutter) : " ".repeat(gutter.length);
+    const prefix = index === 0 ? styledGutter : " ".repeat(gutter.length);
     return shade(padded(prefix + truncateToWidth(line, contentWidth, ""), width));
   });
 }
@@ -125,7 +135,7 @@ export function createEditDiff(diff, path, theme, highlighter) {
   }
   const language = getLanguageFromPath(path);
   let colors;
-  let backgrounds;
+  let palette;
   let cachedWidth;
   let cachedLines;
   return {
@@ -134,7 +144,7 @@ export function createEditDiff(diff, path, theme, highlighter) {
       if (!rows.length) return [];
       if (colors !== theme.colors) {
         colors = theme.colors;
-        backgrounds = diffBackgrounds(theme);
+        palette = diffColors(theme);
         highlightRows(rows, language, theme, highlighter);
         cachedLines = undefined;
       }
@@ -144,14 +154,15 @@ export function createEditDiff(diff, path, theme, highlighter) {
         const leftWidth = Math.floor((width - 3) / 2);
         const rightWidth = width - 3 - leftWidth;
         const separator = theme.fg("dim", " │ ");
-        lines.push(padded(theme.fg("toolDiffRemoved", "Before"), leftWidth) + separator + padded(theme.fg("toolDiffAdded", "After"), rightWidth));
+        lines.push(padded(theme.style("Before", { fg: palette.remove.fg }), leftWidth) + separator
+          + padded(theme.style("After", { fg: palette.add.fg }), rightWidth));
         for (const pair of pairs) {
           if (pair.gap) {
             lines.push(padded(theme.fg("dim", "…"), leftWidth) + separator + padded(theme.fg("dim", "…"), rightWidth));
             continue;
           }
-          const left = codeCell(pair.left, "old", leftWidth, digits, theme, backgrounds);
-          const right = codeCell(pair.right, "new", rightWidth, digits, theme, backgrounds);
+          const left = codeCell(pair.left, "old", leftWidth, digits, theme, palette);
+          const right = codeCell(pair.right, "new", rightWidth, digits, theme, palette);
           for (let i = 0; i < Math.max(left.length, right.length); i++) {
             const before = i < left.length ? left[i] : " ".repeat(leftWidth);
             const after = i < right.length ? right[i] : " ".repeat(rightWidth);
@@ -161,7 +172,7 @@ export function createEditDiff(diff, path, theme, highlighter) {
       } else {
         for (const row of rows) {
           if (row.type === "gap") lines.push(padded(theme.fg("dim", "…"), width));
-          else lines.push(...codeCell(row, row.type === "remove" ? "old" : "new", width, digits, theme, backgrounds));
+          else lines.push(...codeCell(row, row.type === "remove" ? "old" : "new", width, digits, theme, palette));
         }
       }
       cachedWidth = width;

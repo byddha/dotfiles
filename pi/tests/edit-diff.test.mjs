@@ -6,7 +6,7 @@ import { alias, importPkg } from "./pi-runtime.mjs";
 const { createEditDiff, parseEditDiff } = await importPkg("lib/edit-diff.js");
 const { createCodeHighlighter } = await importPkg("lib/shiki.js");
 const host = await import(pathToFileURL(alias["@earendil-works/pi-coding-agent"]));
-const { Box, backgroundAnsi, getTerminalColorMode, mixColors, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } = await import(pathToFileURL(alias["@earendil-works/pi-tui"]));
+const { Box, backgroundAnsi, getTerminalColorMode, mixColors, parseColor, stripTerminalSequences, visibleWidth, wrapTextWithAnsi } = await import(pathToFileURL(alias["@earendil-works/pi-tui"]));
 const { terminalBackground } = await importPkg("lib/terminal.js");
 const { theme, getThemeByName, setThemeInstance } = await import(new URL("./modes/interactive/theme/theme.js", pathToFileURL(alias["@earendil-works/pi-coding-agent"])));
 const { generateDiffString } = await import(new URL("./core/tools/edit-diff.js", pathToFileURL(alias["@earendil-works/pi-coding-agent"])));
@@ -26,11 +26,16 @@ function plain(component, width = 140) {
 function diffPalette() {
   const body = mixColors(terminalBackground(), theme.colors.text, 0.05, "srgb");
   const ansi = (color) => backgroundAnsi(color, getTerminalColorMode());
+  const light = theme.appearance === "light";
+  const removeFg = parseColor(light ? "#A12622" : "#F28B82");
+  const addFg = parseColor(light ? "#174EA6" : "#8AB4F8");
   return {
     body: ansi(body),
-    remove: ansi(mixColors(body, theme.colors.toolDiffRemoved, 0.16, "srgb")),
-    add: ansi(mixColors(body, theme.colors.toolDiffAdded, 0.16, "srgb")),
+    remove: ansi(light ? mixColors(body, parseColor("#FCE8E6"), 0.9, "srgb") : parseColor("#3C0000")),
+    add: ansi(light ? mixColors(body, parseColor("#D2E3FC"), 0.9, "srgb") : parseColor("#041E49")),
     bodyColor: body,
+    removeFg,
+    addFg,
   };
 }
 
@@ -131,7 +136,7 @@ test("long lines wrap independently instead of hiding source behind ellipses", (
   assert.ok(lines.every((line) => visibleWidth(line) === 120));
 });
 
-test("both layouts preserve Shiki syntax colors rather than tinting all code red or green", () => {
+test("both layouts preserve Shiki syntax colors instead of tinting source text", () => {
   const before = "const enabled = false;";
   const after = "const enabled = true;";
   const component = view(`-1 ${before}\n+1 ${after}`);
@@ -146,7 +151,7 @@ test("both layouts preserve Shiki syntax colors rather than tinting all code red
   }
 });
 
-test("changed cells have full-width red/green backgrounds while context, headers and gaps stay neutral", () => {
+test("changed cells have full-width red and blue backgrounds while context, headers and gaps stay neutral", () => {
   const palette = diffPalette();
   assert.notEqual(palette.remove, palette.add);
   assert.notEqual(palette.remove, palette.body);
@@ -164,6 +169,24 @@ test("changed cells have full-width red/green backgrounds while context, headers
   assert.deepEqual(backgroundCells(unified[1]), Array(80).fill(palette.remove));
   assert.deepEqual(backgroundCells(unified[2]), Array(80).fill(palette.add));
   assert.deepEqual(component.render(140), split);
+});
+
+test("the blue and coral markers and fills stay active across theme changes in both layouts", () => {
+  const component = view("-1 old\n+1 new");
+  try {
+    for (const name of ["dark", "light"]) {
+      setThemeInstance(getThemeByName(name));
+      const palette = diffPalette();
+      const split = component.render(140);
+      assert.ok(split[0].includes(theme.style("Before", { fg: palette.removeFg })));
+      assert.ok(split[0].includes(theme.style("After", { fg: palette.addFg })));
+      const rows = component.render(80);
+      assert.ok(rows[0].startsWith(palette.remove + theme.style("−1 ", { fg: palette.removeFg })));
+      assert.ok(rows[1].startsWith(palette.add + theme.style("+1 ", { fg: palette.addFg })));
+    }
+  } finally {
+    setThemeInstance(getThemeByName("dark"));
+  }
 });
 
 test("wrapped changes, empty changed lines and unmatched sides shade only their own visual cells", () => {
