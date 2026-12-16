@@ -282,6 +282,18 @@ test("long paths preserve the filename and command previews fit narrow widths", 
   }
 });
 
+test("long shell headers stay stable as command text arrives", (t) => {
+  const f = fixture(t);
+  for (const name of ["bash", "powershell"]) {
+    const command = "cd /some/long/working/directory && python - <<'PY'\nprint(1)";
+    const component = f.tool(name, { command });
+    const header = plain(component, 40)[0];
+    assert.match(header, /cd \/some\/long\/.*…\s*$/);
+    component.updateArgs({ command: command + "\nprint(2)\nPY" });
+    assert.equal(plain(component, 40)[0], header);
+  }
+});
+
 test("both shells preview two command lines and the final three output lines", (t) => {
   const f = fixture(t);
   const command = Array.from({ length: 6 }, (_, i) => `command-line-${i}`).join("\n");
