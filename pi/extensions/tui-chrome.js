@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { copyToClipboard, CustomEditor } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters } from "@earendil-works/pi-tui";
-import { floatAutocompleteAbove } from "../lib/autocomplete-above.js";
+import { compactEditorDock, floatAutocompleteAbove } from "../lib/autocomplete-above.js";
 import { codeBlocks, installCodePanels } from "../lib/code-panels.js";
 import { createActionToast } from "../lib/action-toast.js";
 import { createNvimOpener } from "../lib/editor-open.js";
@@ -41,7 +41,7 @@ export default function tuiChrome(pi) {
       try {
         disposers.push(pi.events.on("ui:edit-open", ({ target, point }) => { void opener.open(target, point); }));
         disposers.push(pi.events.on("ui:edit-hover", (point) => { pointer.point = point; }));
-        disposers.push(floatAutocompleteAbove(editor, tui, theme));
+        disposers.push(floatAutocompleteAbove(editor, tui, theme, getTheme));
         disposers.push(installCodePanels(getTheme, (code, point) => {
           void copyToClipboard(code).then(
             () => actionToast.show("✓ Copied", "success", point),
@@ -61,6 +61,7 @@ export default function tuiChrome(pi) {
       disposeAll("tui-chrome", layoutDisposers);
       layoutDisposers = [];
       try {
+        layoutDisposers.push(compactEditorDock(root, editorContainer));
         layoutDisposers.push(installTranscript(chat, getTheme));
       } catch (error) {
         disposeAll("tui-chrome", layoutDisposers);
