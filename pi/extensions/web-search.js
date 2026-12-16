@@ -2,10 +2,16 @@
 // search runs inside the same model response, so a query costs no extra
 // tool round trip through Pi.
 
-import { Box, Text } from "@earendil-works/pi-tui";
+import { Box, getCapabilities, Text } from "@earendil-works/pi-tui";
+import { cachedIcons } from "../lib/favicons.js";
+import { cacheIcon, pendingIcon } from "../lib/favicon-cache.js";
 
 const OPENAI_WEB_SEARCH = { type: "web_search" };
 const SOURCES_ENTRY = "web-search-sources";
+
+function showIcons() {
+  return process.stdout.isTTY && getCapabilities().images === "kitty";
+}
 
 function hostname(url) {
   return new URL(url).hostname.replace(/^www\./, "");
@@ -13,12 +19,27 @@ function hostname(url) {
 
 export default function (pi) {
   let consulted = new Set();
+  const icons = cachedIcons(process.stdout);
 
   pi.registerEntryRenderer(SOURCES_ENTRY, (entry, { expanded }, theme) => {
     const urls = entry.data.urls;
     const box = new Box(1, 0, (text) => theme.bg("customMessageBg", text));
-    const domains = [...new Set(urls.map(hostname))].join(", ");
-    box.addChild(new Text(`${theme.fg("accent", `Web sources (${urls.length})`)} ${theme.fg("dim", domains)}`, 0, 0));
+    const domains = [...new Set(urls.map(hostname))];
+    const enabled = showIcons();
+    const label = () => {
+      const names = domains.map(domain => {
+        const icon = enabled && icons(domain);
+        return (icon ? `${icon} ` : "") + theme.fg("dim", domain);
+      });
+      return `${theme.fg("accent", `Web sources (${urls.length})`)} ${names.join(theme.fg("dim", ", "))}`;
+    };
+    const text = new Text(label(), 0, 0);
+    box.addChild(text);
+    const jobs = enabled ? domains.map(pendingIcon).filter(Boolean) : [];
+    if (jobs.length) Promise.allSettled(jobs).then(() => {
+      text.setText(label());
+      pi.events.emit("ui:favicons-ready");
+    });
     if (expanded) {
       for (const url of urls) box.addChild(new Text(theme.fg("muted", url), 0, 0));
     }
@@ -59,9 +80,20 @@ export default function (pi) {
     if (action.url) consulted.add(action.url);
   });
 
-  pi.on("turn_end", () => {
+  pi.on("turn_end", (_event, ctx) => {
     if (consulted.size === 0) return;
-    pi.appendEntry(SOURCES_ENTRY, { urls: [...consulted] });
+    const urls = [...consulted];
+    if (ctx.mode === "tui" && showIcons()) {
+      const jobs = [...new Set(urls.map(hostname))].map(async domain => {
+        try {
+          await cacheIcon(domain);
+        } catch (error) {
+          throw new Error(`Favicon ${domain}: ${error.message}`, { cause: error });
+        }
+      });
+      Promise.all(jobs).catch(error => ctx.ui.notify(error.message, "warning"));
+    }
+    pi.appendEntry(SOURCES_ENTRY, { urls });
     consulted = new Set();
   });
 }
