@@ -4,30 +4,45 @@ import { colorToHex, parseColor } from "@earendil-works/pi-tui";
 
 const require = createRequire(import.meta.url);
 
+const palette = {
+  dark: {
+    keyword: "#FB8C00", string: "#B388FF", number: "#F6A8CC", type: "#00E5FF",
+    function: "#FFE57F", operator: "#B7C7DA", punctuation: "#A4B1C2", comment: "#9AA0A6",
+  },
+  light: {
+    keyword: "#9A4000", string: "#6339A3", number: "#993661", type: "#006270",
+    function: "#6E5100", operator: "#415571", punctuation: "#515E70", comment: "#565D67",
+  },
+};
+
 const scopes = [
-  ["syntaxComment", ["comment"]],
-  ["syntaxKeyword", ["keyword", "storage"]],
-  ["syntaxVariable", ["variable", "support.variable"]],
-  ["syntaxString", ["string"]],
-  ["syntaxNumber", ["constant.numeric", "constant.language", "constant.other"]],
-  ["syntaxType", ["entity.name.type", "entity.name.class", "support.class", "support.type"]],
-  ["syntaxFunction", ["entity.name.function", "support.function", "variable.function", "meta.function-call.generic.python"]],
-  ["syntaxOperator", ["keyword.operator"]],
-  ["syntaxPunctuation", ["punctuation"]],
-  ["error", ["invalid"]],
+  ["comment", ["comment"]],
+  ["keyword", ["keyword", "storage"]],
+  ["variable", ["variable", "support.variable"]],
+  ["string", ["string", "punctuation.definition.string", "constant.other.placeholder.go", "constant.character.escape"]],
+  ["number", ["constant.numeric", "constant.language", "constant.other"]],
+  ["type", ["entity.name.type", "entity.name.class", "support.class", "support.type",
+    "storage.type.boolean.go", "storage.type.byte.go", "storage.type.error.go", "storage.type.numeric.go",
+    "storage.type.rune.go", "storage.type.string.go", "storage.type.uintptr.go"]],
+  ["function", ["entity.name.function", "support.function", "variable.function", "meta.function-call.generic.python"]],
+  ["operator", ["keyword.operator"]],
+  ["punctuation", ["punctuation"]],
+  ["invalid", ["invalid"]],
 ];
 
 function codeTheme(theme) {
+  const foreground = colorToHex(theme.colors.text);
+  const colors = { ...palette[theme.appearance], variable: foreground, invalid: colorToHex(theme.colors.error) };
   return {
     name: "pi-code",
     type: theme.appearance,
     colors: {
-      "editor.foreground": colorToHex(theme.colors.text),
+      "editor.foreground": foreground,
       "editor.background": colorToHex(theme.colors.toolPendingBg),
     },
     tokenColors: [
-      { settings: { foreground: colorToHex(theme.colors.text), fontStyle: "" } },
-      ...scopes.map(([token, scope]) => ({ scope, settings: { foreground: colorToHex(theme.colors[token]), fontStyle: "" } })),
+      { settings: { foreground, fontStyle: "" } },
+      ...scopes.map(([token, scope]) => ({ scope, settings: { foreground: colors[token], fontStyle: "" } })),
     ],
   };
 }

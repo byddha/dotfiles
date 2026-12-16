@@ -18,7 +18,7 @@ const typescript = 'async function loadConfig(path: string) {\n  const content =
 
 test("Python function definitions, calls, methods and builtins use the function color", () => {
   const tokens = highlighter.tokenize(python, "python", theme).flat();
-  const functionColor = colorToHex(theme.colors.syntaxFunction).toUpperCase();
+  const functionColor = "#FFE57F";
   assert.notEqual(functionColor, colorToHex(theme.colors.text).toUpperCase());
   for (const name of ["read_text", "loads", "send_signal", "run", "print"]) {
     const matches = tokens.filter((token) => token.content === name);
@@ -29,16 +29,16 @@ test("Python function definitions, calls, methods and builtins use the function 
 
 test("TypeScript function definitions, imported calls and methods use the function color", () => {
   const tokens = highlighter.tokenize(typescript, "typescript", theme).flat();
-  const functionColor = colorToHex(theme.colors.syntaxFunction).toUpperCase();
+  const functionColor = "#FFE57F";
   for (const name of ["loadConfig", "readFile", "parse", "run"]) {
     assert.ok(tokens.some((token) => token.content === name && token.color.toUpperCase() === functionColor), name);
   }
 });
 
-test("syntax categories retain the active Pi palette and do not italicize code blocks", () => {
-  const tokens = highlighter.tokenize('def load():\n    return "settings.json", 3', "python", theme).flat();
-  for (const [content, color] of [["def", "syntaxKeyword"], ["settings.json", "syntaxString"], ["3", "syntaxNumber"]]) {
-    assert.ok(tokens.some((token) => token.content === content && token.color.toUpperCase() === colorToHex(theme.colors[color]).toUpperCase()), content);
+test("the Go preview highlights keywords, functions, types and strings separately without italics", () => {
+  const tokens = highlighter.tokenize('func greet(name string) {\n  fmt.Printf("Hello, %s!\\n", name)\n}', "go", theme).flat();
+  for (const [content, color] of [["func", "#FB8C00"], ["greet", "#FFE57F"], ["string", "#00E5FF"], ["Hello, %s!", "#B388FF"]]) {
+    assert.ok(tokens.some((token) => token.content.includes(content) && token.color.toUpperCase() === color), content);
   }
   assert.ok(tokens.every((token) => !(token.fontStyle & 1)));
 });
@@ -64,14 +64,14 @@ test("tokenization and ANSI output preserve original source, whitespace and Unic
   }
 });
 
-test("Shiki colors follow live Pi theme changes", () => {
+test("Shiki switches to the light syntax palette with the live Pi theme", () => {
   const code = "worker.run()";
   const dark = highlighter.highlight(code, "python", theme);
   setThemeInstance(getThemeByName("light"));
   try {
     assert.notDeepEqual(highlighter.highlight(code, "python", theme), dark);
     const call = highlighter.tokenize(code, "python", theme).flat().find((token) => token.content === "run");
-    assert.equal(call.color.toUpperCase(), colorToHex(theme.colors.syntaxFunction).toUpperCase());
+    assert.equal(call.color.toUpperCase(), "#6E5100");
   } finally {
     setThemeInstance(getThemeByName("dark"));
   }
