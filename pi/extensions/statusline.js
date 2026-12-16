@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { promisify } from "node:util";
-import { colorToRgb, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { mixColors, stripTerminalSequences, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 const runFile = promisify(execFile);
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
@@ -74,38 +74,26 @@ function subscription(ctx) {
     && ctx.modelRegistry.getProvider(ctx.model.provider)?.auth?.oauth?.isSubscription);
 }
 
-// Select contrasting text from the active theme, rather than fixed RGB values.
-function ink(theme, background) {
-  const luminance = color => {
-    const { r, g, b } = colorToRgb(color);
-    const linear = v => v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4;
-    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-  };
-  const base = luminance(background);
-  const contrast = color => { const value = luminance(color); return (Math.max(base, value) + 0.05) / (Math.min(base, value) + 0.05); };
-  return contrast(theme.colors.text) >= contrast(theme.colors.userMessageBg)
-    ? theme.colors.text : theme.colors.userMessageBg;
-}
-
-export function powerline(segments, width, theme) {
-  if (width < 4) return [truncateToWidth(segments.map(s => s.text).join(" "), width, "")];
-  const rows = [];
-  let row = [];
-  let used = 0;
-  const flush = () => {
-    if (!row.length) return;
-    rows.push(row.map((s, index) => theme.style(` ${s.text} `, { bg: s.bg, fg: ink(theme, s.bg) })
-      + theme.style("", { fg: s.bg, ...(row[index + 1] ? { bg: row[index + 1].bg } : {}) })).join(""));
-    row = []; used = 0;
-  };
-  for (const segment of segments) {
-    const text = truncateToWidth(clean(segment.text), width - 3, "…");
-    const size = visibleWidth(text) + 3;
-    if (used + size > width) flush();
-    row.push({ text, bg: segment.bg }); used += size;
+export function arrangeStatus(width, theme, model, details, mode) {
+  const separator = " · ";
+  const gap = 2;
+  const modeWidth = Math.min(visibleWidth(mode), width);
+  let remaining = Math.max(0, width - modeWidth - (modeWidth ? gap : 0));
+  const name = truncateToWidth(clean(model), remaining, "…");
+  remaining -= visibleWidth(name);
+  const left = [theme.fg("accent", name)];
+  for (const { text: value, tint } of details) {
+    const text = clean(value);
+    const size = visibleWidth(separator + text);
+    if (!text || size > remaining) continue;
+    const fg = tint ? mixColors(theme.colors.muted, theme.colors[tint], 0.4, "srgb") : "muted";
+    left.push(theme.fg("dim", separator), theme.style(text, { fg }));
+    remaining -= size;
   }
-  flush();
-  return rows;
+  const right = truncateToWidth(mode, modeWidth, "…");
+  const leftText = left.join("");
+  const modeX = width - visibleWidth(right);
+  return { line: leftText + (modeWidth ? " ".repeat(Math.max(0, modeX - visibleWidth(leftText))) + right : ""), modeX };
 }
 
 // pi-automode publishes "AM ● a:N d:N ca:N cd:N" ("○" when off), as documented in its README.
@@ -115,12 +103,18 @@ export function automodeState(status) {
 }
 
 // Unlike Claude Code, turning auto mode off here removes all checks, so "off" gets the warning color.
-export function automodeLine(state, theme) {
+export function automodeLine(state, theme, width) {
+  const color = state.enabled ? "muted" : "warning";
+  const short = state.enabled ? "Guarded" : "Unguarded";
+  const label = state.enabled ? "⏵⏵ Auto · guarded" : "⚠ Yolo · unguarded";
   const denied = state.denied ? ` · ${state.denied} denied` : "";
-  const label = state.enabled
-    ? theme.fg("success", `⏵⏵ auto mode · guarded${denied}`)
-    : theme.fg("warning", `⚠ yolo mode · unguarded${denied}`);
-  return label + theme.fg("dim", " (shift+tab to toggle)");
+  const hint = "  Shift+Tab";
+  const budget = Math.floor(width / 2);
+  if (visibleWidth(label + denied + hint) <= budget) return theme.fg(color, label + denied) + theme.fg("dim", hint);
+  for (const text of [label + denied, short + denied, short]) {
+    if (visibleWidth(text) <= budget) return theme.fg(color, text);
+  }
+  return theme.fg(color, truncateToWidth(short, width, "…"));
 }
 
 export function createStatusline(pi, ctx, tui, initialTheme, footerData) {
@@ -135,7 +129,7 @@ export function createStatusline(pi, ctx, tui, initialTheme, footerData) {
   let lastQuota = 0;
   let costKey;
   let cost = 0;
-  let automodeRow;
+  let automodeHit;
   const cwd = () => ctx.sessionManager.getCwd();
   const repaint = () => { if (live) tui.requestRender(); };
 
@@ -245,42 +239,43 @@ export function createStatusline(pi, ctx, tui, initialTheme, footerData) {
       const model = ctx.model;
       const context = ctx.getContextUsage();
       const level = pi.getThinkingLevel();
-      const segments = [`Model: ${model?.name ?? model?.id ?? "—"}${model?.reasoning ? ` · ${level}` : ""}`];
-      segments.push(context?.tokens == null ? "Ctx: —"
-        : `Ctx: ${tokens(context.tokens)} · ${context.percent == null ? "—" : `${Math.round(context.percent)}%`}`);
+      const details = [];
+      if (model?.reasoning) details.push({ text: level });
+      details.push(context?.tokens == null ? { text: "ctx —" } : {
+        text: `${tokens(context.tokens)} / ${context.percent == null ? "—" : `${Math.round(context.percent)}%`}`,
+        tint: context.percent >= 85 ? "warning" : "accent",
+      });
       if (subscription(ctx)) {
         // Pi app limits are still read and verified, but only shown by /usage.
         const windows = (quotaProvider === model?.provider ? quota : [])
           .filter(w => w.scope === "Plan" && (!w.reset || w.reset > Date.now()));
-        segments.push(windows.length
-          ? windows.map(w => `${duration(w.seconds)}: ${Math.round(w.remaining)}%`).join(" · ")
-          : "Quota: /usage");
+        details.push(...(windows.length
+          ? windows.map(w => ({ text: `${duration(w.seconds)} ${Math.round(w.remaining)}%`, tint: w.remaining <= 20 ? "warning" : "success" }))
+          : [{ text: "quota /usage" }]));
       } else {
         const manager = ctx.sessionManager;
         const key = `${manager.getSessionId()}:${manager.getEntryCount()}`;
         if (key !== costKey) { cost = sessionCost(manager.getEntries()); costKey = key; }
-        segments.push(`API: ~$${cost.toFixed(3)}`);
+        details.push({ text: `API ~$${cost.toFixed(3)}` });
       }
       const directory = cwd();
       const branch = footerData.getGitBranch();
       const currentGit = git.cwd === directory ? git : {};
       const diff = currentGit.added || currentGit.removed ? ` +${currentGit.added} −${currentGit.removed}` : "";
-      segments.push(branch ? ` ${branch}${currentGit.dirty ? "*" : ""}${diff}` : basename(directory) || directory);
-      const backgrounds = [theme.colors.accent, theme.colors.selectedBg];
-      const rows = powerline(segments.map((text, i) => ({ text, bg: backgrounds[i % 2] })), width, theme);
+      details.push({ text: branch ? `${branch}${currentGit.dirty ? "*" : ""}${diff}` : basename(directory) || directory });
       const statusMap = footerData.getExtensionStatuses();
       const automode = automodeState(statusMap.get("pi-automode"));
-      automodeRow = automode ? rows.length : undefined;
-      if (automode) rows.push(truncateToWidth(automodeLine(automode, theme), width, "…"));
-      const statuses = [...statusMap].filter(([key]) => !(automode && key === "pi-automode"))
-        .map(([, value]) => clean(value)).filter(Boolean);
-      if (statuses.length) rows.push(theme.fg("dim", truncateToWidth(statuses.join(" · "), width, "…")));
-      return rows;
+      for (const [key, value] of statusMap) if (!(automode && key === "pi-automode")) details.push({ text: value });
+      const mode = automode ? automodeLine(automode, theme, width) : "";
+      const { line, modeX } = arrangeStatus(width, theme, model?.name ?? model?.id ?? "—", details, mode);
+      automodeHit = automode && modeX < width ? { start: modeX, end: width } : undefined;
+      return [line];
     },
     automode: () => automodeState(footerData.getExtensionStatuses().get("pi-automode")),
     // Pi enables mouse reporting only in fullscreen mode, so clicks arrive only there.
     handleMouse(event) {
-      if (event.type !== "click" || event.button !== "left" || event.y !== automodeRow) return undefined;
+      if (event.type !== "click" || event.button !== "left" || event.y !== 0 || !automodeHit
+        || event.x < automodeHit.start || event.x >= automodeHit.end) return undefined;
       pi.sendUserMessage("/automode denials", { expandPromptTemplates: true });
       return { handled: true };
     },
