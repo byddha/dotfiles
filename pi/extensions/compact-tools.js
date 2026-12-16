@@ -236,7 +236,10 @@ function compactRow(name, args, theme, context, state, clock, actions) {
       const mainWidth = available - actionWidth;
       const rightWidth = Math.min(visibleWidth(right), Math.max(0, Math.min(Math.floor(mainWidth / 2), mainWidth - visibleWidth(prefix) - 2)));
       const leftWidth = Math.max(0, mainWidth - visibleWidth(prefix) - (rightWidth ? rightWidth + 2 : 0));
-      const label = middleEllipsis(toolTarget(name, args, context), leftWidth);
+      const target = toolTarget(name, args, context);
+      const label = name === "bash" || name === "powershell"
+        ? truncateToWidth(target, leftWidth, "…")
+        : middleEllipsis(target, leftWidth);
       const left = prefix + theme.fg(detailed ? "toolTitle" : "muted", label);
       const gap = " ".repeat(Math.max(0, mainWidth - visibleWidth(left) - rightWidth));
       const main = left + gap + theme.fg(summary.color, truncateToWidth(right, rightWidth, "…"));
