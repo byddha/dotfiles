@@ -41,6 +41,7 @@ export default function tuiChrome(pi) {
       try {
         disposers.push(pi.events.on("ui:edit-open", ({ target, point }) => { void opener.open(target, point); }));
         disposers.push(pi.events.on("ui:edit-hover", (point) => { pointer.point = point; }));
+        disposers.push(pi.events.on("ui:favicons-ready", () => tui.requestRender()));
         disposers.push(floatAutocompleteAbove(editor, tui, theme, getTheme));
         disposers.push(installCodePanels(getTheme, (code, point) => {
           void copyToClipboard(code).then(
