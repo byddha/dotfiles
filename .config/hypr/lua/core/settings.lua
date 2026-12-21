@@ -11,7 +11,7 @@ M.hypr_dir     = home .. "/dotfiles/.config/hypr"
 M.main_mod     = "SUPER"
 
 M.programs     = {
-    terminal     = "ghostty",
+    terminal     = M.home .. "/.local/bin/rex-rune",
     file_manager = "krusader",
 }
 

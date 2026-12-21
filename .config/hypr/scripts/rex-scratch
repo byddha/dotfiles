@@ -1,0 +1,65 @@
+#!/usr/bin/zsh -f
+emulate -L zsh
+setopt pipefail
+
+local rex_bin="$HOME/.local/bin/rex"
+local rex_rune="$HOME/.local/bin/rex-rune"
+[[ -x $rex_bin ]] || { print -u2 "rex-scratch: missing executable $rex_bin"; exit 2 }
+[[ -x $rex_rune ]] || { print -u2 "rex-scratch: missing executable $rex_rune"; exit 2 }
+
+local out
+out=$("$rex_bin" do -e '
+  local home = assert(os.getenv("HOME"), "HOME is not set")
+  local list, le = rex.call("session.list", {})
+  assert(list, "session.list failed: " .. tostring(le))
+
+  local sid
+  for _, s in ipairs(list.sessions or {}) do
+    if s.label == "Scratch" then
+      sid = s.session_id
+      break
+    end
+  end
+
+  local layout = {
+    block = {
+      label = "shell",
+      flavor = "com.superlogical.terminal.shell",
+      options = { cwd = home },
+    },
+  }
+
+  local bid
+  if not sid then
+    local created, ce = rex.call("session.create", {
+      label = "Scratch",
+      initial_windows = {
+        { window_label = "Shell", layout = layout },
+      },
+    })
+    assert(created and created.session_id, "session.create failed: " .. tostring(ce))
+    local iw = assert(created.initial_windows and created.initial_windows[1], "missing initial_window")
+    sid = created.session_id
+    bid = assert(iw.block_ids and iw.block_ids[1], "missing initial block_id")
+  else
+    local _, ae = rex.call("session.attach", { session_id = sid })
+    assert(not ae, "session.attach failed: " .. tostring(ae))
+    local win, we = rex.call("session.new_window", {
+      session_id = sid,
+      window_label = "Shell",
+      focus = false,
+      layout = layout,
+    })
+    rex.call("session.detach", { session_id = sid })
+    assert(win and win.block_ids and win.block_ids[1], "session.new_window failed: " .. tostring(we))
+    bid = win.block_ids[1]
+  end
+
+  print(sid .. "\t" .. bid)
+') || exit $?
+
+local sid=${out%%$'\t'*}
+local bid=${out#*$'\t'}
+[[ -n $sid && -n $bid && $sid != $out ]] || { print -u2 "rex-scratch: malformed target: $out"; exit 2 }
+
+exec "$rex_rune" --session "$sid" --block "$bid"

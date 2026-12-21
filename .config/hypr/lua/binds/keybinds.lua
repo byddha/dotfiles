@@ -28,7 +28,8 @@ local app_binds = {
     { "<D-S-1>",    hl.dsp.window.move({ workspace = "special:chatapps" }), "Move window to chatapps" },
     { "<D-S-2>",    hl.dsp.window.move({ workspace = "special:gaming" }),   "Move window to gaming" },
     { "<D-z>",      exec("qs ipc call screenshot region"),             "Screenshot" },
-    { "<D-Return>", exec(programs.terminal),                           "Launch terminal" },
+    { "<D-Return>",   exec(settings.script("rex-scratch")),              "Launch scratch terminal" },
+    { "<D-S-Return>", exec(programs.terminal),                           "Launch terminal" },
 }
 
 
