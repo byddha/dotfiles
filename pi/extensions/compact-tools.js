@@ -7,11 +7,12 @@ import { terminalBackground } from "../lib/terminal.js";
 import { compactToolState as STATE, isImageLine } from "../lib/transcript.js";
 import { formatReadLineRange, ToolExecutionComponent, truncateToVisualLines } from "@earendil-works/pi-coding-agent";
 import {
-  Box, Container, mixColors, replaceControlCharacters,
+  Box, Container, mixColors, parseColor, replaceControlCharacters,
   sliceByColumn, truncateToWidth, visibleWidth,
 } from "@earendil-works/pi-tui";
 
 const OPEN = "↗ Open";
+const bashDescription = { dark: parseColor("#FFE57F"), light: parseColor("#6E5100") };
 const LABELS = {
   bash: "Bash", powershell: "PowerShell", read: "Read", write: "Write",
   edit: "Edit", ls: "List", find: "Find", grep: "Grep",
@@ -240,7 +241,9 @@ function compactRow(name, args, theme, context, state, clock, actions) {
       const label = name === "bash" || name === "powershell"
         ? truncateToWidth(target, leftWidth, "…")
         : middleEllipsis(target, leftWidth);
-      const left = prefix + theme.fg(detailed ? "toolTitle" : "muted", label);
+      const left = prefix + (name === "bash" && typeof args?.description === "string" && args.description.trim()
+        ? theme.style(label, { fg: bashDescription[theme.appearance], bold: true })
+        : theme.fg(detailed ? "toolTitle" : "muted", label));
       const gap = " ".repeat(Math.max(0, mainWidth - visibleWidth(left) - rightWidth));
       const main = left + gap + theme.fg(summary.color, truncateToWidth(right, rightWidth, "…"));
       const line = truncateToWidth(main, mainWidth, "", true) + (showOpen ? "  " + theme.fg("accent", OPEN) : "");

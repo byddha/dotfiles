@@ -466,7 +466,8 @@ export default function (pi) {
   function validateLoop(definition, entryId, seen) {
     const bad = (field) => new Error(`Session entry ${entryId} (${LOOP_STATE}) has an invalid ${field}: ${JSON.stringify(definition)}`);
     if (typeof definition?.id !== "string" || !/^loop\d+$/.test(definition.id) || seen.has(definition.id)) throw bad("id");
-    if (typeof definition.description !== "string" || !definition.description.trim() || definition.description.length > MAX_DESCRIPTION) throw bad(`description (1 to ${MAX_DESCRIPTION} characters)`);
+    if (typeof definition.description !== "string" || !definition.description.trim()) throw bad("description");
+    if (definition.prompt !== undefined && definition.description.length > MAX_DESCRIPTION) throw bad(`description (1 to ${MAX_DESCRIPTION} characters)`);
     if ((definition.prompt === undefined) === (definition.command === undefined)) throw bad("task (exactly one of prompt and command)");
     if (definition.prompt !== undefined && (typeof definition.prompt !== "string" || !definition.prompt.trim() || definition.prompt.length > MAX_LOOP_PROMPT)) throw bad(`prompt (1 to ${MAX_LOOP_PROMPT} characters)`);
     if (definition.command !== undefined) {
@@ -567,14 +568,14 @@ export default function (pi) {
       "With bash background: true, do not add nohup, a trailing &, or a redirect of the output to a file: the job already runs detached from the turn, and its output must reach the log that bg_status and notify_on read.",
       "Use bash notify_on (with background: true) and a regular expression to be told when a long-running command prints a specific line, such as a server's ready message.",
       "For a repeated check (every few minutes, report new errors, tell me when X changes), prefer bash with every and a command that prints only what is new and prints nothing when there is nothing to report. If the check needs state between runs, such as a log offset, first write a script file that keeps it, then loop that script. Use loop_create only when each run needs your judgement.",
-      "Whenever you use bash background or every, give description: a short label of 2 to 6 words, such as 'Steam log errors'. It names the job or loop for the user.",
+      "For every bash call, write the description first, in the user's language. Explain what the command does and why it matters for the current task. Be specific about changes it makes rather than repeating shell syntax.",
     ],
     parameters: Type.Object({
+      description: Type.String({ pattern: "\\S", description: "Explain the purpose of this command in plain language for the user. Shown in the Bash header." }),
       ...builtinBash.parameters.properties,
       background: Type.Optional(Type.Boolean({ description: "Run in the background and return a job id immediately" })),
       notify_on: Type.Optional(Type.String({ description: "With background: true, a JavaScript regular expression; notify once when an output line first matches it" })),
       every: Type.Optional(Type.String({ description: "Run the command now and then repeatedly at this interval (whole number followed by s, m, h or d, between 30s and 7d) until the loop is deleted; each run's timeout is the interval, at most 10m" })),
-      description: Type.Optional(Type.String({ description: `Short label of 2 to 6 words naming it for the user; required with background or every (max ${MAX_DESCRIPTION} characters)` })),
     }),
     outputSchema: Type.Union([
       builtinBash.outputSchema,
@@ -589,13 +590,12 @@ export default function (pi) {
       if (!background) {
         return createBashToolDefinition(ctx.cwd, { shellPath, commandPrefix: shellCommandPrefix }).execute(toolCallId, bashParams, signal, onUpdate, ctx);
       }
-      const jobDescription = requireDescription(description, "bash background");
       // Pi's own bash prepares the command prefix, PI_* environment and spawn hook; its process
       // launch is redirected into a background job that outlives this call.
       let job;
       const launch = {
         exec: async (command, cwd, { env, timeout }) => {
-          job = startJob(params.command, jobDescription, { command, cwd, env, timeout }, notify_on);
+          job = startJob(params.command, description.trim(), { command, cwd, env, timeout }, notify_on);
           return { exitCode: 0 };
         },
       };
@@ -611,7 +611,7 @@ export default function (pi) {
   async function createCommandLoop(params, signal, ctx) {
     if (params.timeout !== undefined) throw new Error("bash every does not take timeout: each run's timeout is the interval, at most 10m.");
     if (loops.size >= MAX_LOOPS) throw new Error(`Loop limit reached (${MAX_LOOPS}); delete one with loop_delete first.`);
-    const description = requireDescription(params.description, "bash every");
+    const description = params.description.trim();
     const intervalMs = parseInterval(params.every);
     const now = Date.now();
     const definition = { id: `loop${loopSeq + 1}`, description, command: params.command, cwd: ctx.cwd, intervalMs, anchor: now, expiresAt: now + LOOP_TTL };
