@@ -1,0 +1,105 @@
+#!/usr/bin/zsh -f
+emulate -L zsh
+setopt pipefail
+
+(( $# == 4 )) || { print -u2 "insert-path: usage: insert-path <session_id> <block_id> <shell|raw> <home>"; exit 2 }
+local session_id=$1 block_id=$2 mode=$3 target_home=${4%/}
+[[ -n $session_id && -n $block_id && -n $target_home ]] || { print -u2 "insert-path: empty argument"; exit 2 }
+[[ $mode == shell || $mode == raw ]] || { print -u2 "insert-path: invalid mode=$mode"; exit 2 }
+
+local script_dir="${${(%):-%x}:A:h}"
+local rex_bin=""
+if [[ -x "$HOME/.local/bin/rex" ]]; then
+  rex_bin="$HOME/.local/bin/rex"
+else
+  rex_bin=$(command -v rex 2>/dev/null) || { print -u2 "insert-path: rex binary not found"; exit 2 }
+fi
+
+local state_dir
+state_dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/rex-path-state.XXXXXX") || exit 2
+trap 'rm -rf -- "$state_dir"' EXIT
+
+local helper=${(q)script_dir}/path-list
+local sdir=${(q)state_dir}
+local qfile=${(q)${state_dir}/q}
+[[ $helper != *[\'\(\)]* && $sdir != *[\'\(\)]* ]] || { print -u2 "insert-path: unsafe path characters"; exit 2 }
+
+printf '\033[6 q'
+
+local picked rc
+picked=$("$script_dir/path-list" list "" | \
+  FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= fzf \
+    --ansi \
+    --layout=reverse \
+    --info=inline-right \
+    --input-border=bottom \
+    --pointer=▌ \
+    --gutter=' ' \
+    --highlight-line \
+    --no-scrollbar \
+    --color='bg:-1,bg+:0,fg+:-1:bold,prompt:5,pointer:5,hl:4:bold,hl+:4:bold,info:8,border:8,separator:8,ghost:8,gutter:-1' \
+    --read0 --disabled --no-multi \
+    --delimiter=$'\t' --with-nth=2.. --accept-nth=1 \
+    --prompt=' 󰉋  ' --ghost='Path (~ / ..) or zoxide jump…' \
+    --bind="change:reload-sync($helper list {q})" \
+    --bind="tab:transform:v={s1}; case \"\$v\" in */) printf '%s' \"\$v\" > $qfile && printf '%s\n' 'transform-query(cat $qfile)';; *) printf '%s\n' accept;; esac" \
+    --bind='right:transform-query(v={s1}; case "$v" in */) printf "%s" "$v";; *) printf "%s" {q};; esac)' \
+    --bind="left,btab:transform:$helper up {q} $sdir" \
+    --bind="ctrl-h,ctrl-bspace:transform-query($helper rubout {q})" \
+    --bind='ctrl-j:down,ctrl-k:up,ctrl-g:abort')
+rc=$?
+
+if (( rc == 1 || rc == 130 )) || [[ -z $picked ]]; then
+  exit 0
+fi
+(( rc == 0 )) || exit $rc
+
+if [[ $picked == "~" ]]; then
+  picked=$target_home
+elif [[ $picked == "~/"* ]]; then
+  picked="$target_home/${picked#\~/}"
+fi
+
+# Refuse raw control bytes so nothing can inject newlines or terminal escapes
+if [[ $picked == *[[:cntrl:]]* ]]; then
+  print -u2 "insert-path: refused path containing control characters"
+  exit 2
+fi
+
+local ins=$picked
+if [[ $mode == shell ]]; then
+  [[ $ins == -* ]] && ins="./$ins"
+  if [[ ! $ins =~ '^[A-Za-z0-9/_.+-]+$' ]]; then
+    local sq="'\\''"
+    ins="'${ins//\'/$sq}'"
+  fi
+fi
+
+REX_INSERT_SID=$session_id \
+REX_INSERT_BID=$block_id \
+REX_INSERT_TEXT=$ins \
+  "$rex_bin" --autostart=false do -e '
+    local sid = assert(os.getenv("REX_INSERT_SID"), "missing sid")
+    local bid = assert(os.getenv("REX_INSERT_BID"), "missing bid")
+    local text = assert(os.getenv("REX_INSERT_TEXT"), "missing text")
+    local _, ae = rex.call("session.attach", { session_id = sid })
+    assert(not ae, "session.attach failed: " .. tostring(ae))
+    local bp = false
+    local modes = rex.call("com.superlogical.terminal.modes", { session_id = sid, block_id = bid, args = {} })
+    if modes and modes.modes then
+      for _, m in ipairs(modes.modes) do
+        if m.number == 2004 and m.set then
+          bp = true
+          break
+        end
+      end
+    end
+    local payload = bp and (string.char(27) .. "[200~" .. text .. string.char(27) .. "[201~") or text
+    local _, we = rex.call("com.superlogical.terminal.write", {
+      session_id = sid,
+      block_id = bid,
+      args = { data = payload },
+    })
+    rex.call("session.detach", { session_id = sid })
+    assert(not we, "terminal.write failed: " .. tostring(we))
+  '

@@ -1,0 +1,137 @@
+#!/usr/bin/zsh -f
+emulate -L zsh
+setopt null_glob dot_glob pipefail
+
+function list_entries() {
+  local q=$1 dir="" pat="" blue=$'\e[1;34m' cyan=$'\e[36m' reset=$'\e[0m'
+  if [[ $q == "~" ]]; then
+    dir="~/"
+  elif [[ $q == */* ]]; then
+    dir=${q%/*}/
+    pat=${q##*/}
+  else
+    pat=$q
+  fi
+
+  local real=${dir:-.}
+  [[ $real == "~/"* ]] && real="$HOME/${real#\~/}"
+
+  local -a dirs files
+  local p name disp disp_dir=${dir//$'\n'/ ↵ }
+  if [[ -d $real ]]; then
+    for p in "$real"/*; do
+      name=${p:t}
+      [[ $name == *$'\t'* ]] && continue
+      [[ -n $pat && ${(L)name} != *${(L)pat}* ]] && continue
+      disp=${name//$'\n'/ ↵ }
+      if [[ -d $p ]]; then
+        dirs+=("${dir}${name}/"$'\t'"${blue}${disp_dir}${disp}/${reset}")
+      else
+        files+=("${dir}${name}"$'\t'"${disp_dir}${disp}")
+      fi
+    done
+  fi
+
+  (( $#dirs )) && printf '%s\0' "${dirs[@]}"
+  (( $#files )) && printf '%s\0' "${files[@]}"
+
+  if [[ -z $dir ]]; then
+    local -a zcmd=(zoxide query -l -a --exclude "$PWD")
+    local -a words=(${(s: :)pat})
+    (( $#words )) && zcmd+=(-- "${words[@]}")
+    "${zcmd[@]}" | awk -v h="$HOME" -v c="$cyan" -v r="$reset" '
+      BEGIN { hl = length(h) }
+      NF {
+        if (index($0, "\t")) next
+        d = (substr($0, 1, hl) == h && (length($0) == hl || substr($0, hl + 1, 1) == "/")) ? ("~" substr($0, hl + 1)) : $0
+        printf "%s/\t%s󱐋 %s/%s%c", d, c, d, r, 0
+      }
+    ' || return 2
+  fi
+  return 0
+}
+
+function cmd_up() {
+  local q=$1 state_dir=$2
+  [[ -d $state_dir ]] || { print -u2 "path-list: missing state_dir=$state_dir"; exit 2 }
+
+  local parent="" child=""
+  if [[ $q == "/" ]]; then
+    parent="/"
+  elif [[ $q == "~/" || $q == "~" ]]; then
+    parent="${HOME:h}/"
+    child="${HOME:h}/${HOME:t}/"
+  elif [[ -z $q || $q == "../" || $q == */../ ]]; then
+    local cur_abs=${${q:-.}:A}
+    if [[ $cur_abs == "/" ]]; then
+      parent="/"
+    else
+      parent="${q}../"
+      child="${parent}${cur_abs:t}/"
+    fi
+  elif [[ $q == */ ]]; then
+    child=$q
+    local trimmed=${q%/}
+    if [[ $trimmed == */* ]]; then
+      parent="${trimmed%/*}/"
+    else
+      parent=""
+    fi
+  elif [[ $q == */* ]]; then
+    parent="${q%/*}/"
+  else
+    parent="../"
+    child="../${PWD:t}/"
+  fi
+
+  local q_file="$state_dir/q"
+  local items_file="$state_dir/items"
+  printf '%s' "$parent" > "$q_file" || exit 2
+  list_entries "$parent" > "$items_file" || exit 2
+
+  local -i pos=1 idx=0
+  if [[ -n $child ]]; then
+    local rec
+    while IFS= read -r -d '' rec; do
+      (( idx++ ))
+      if [[ ${rec%%$'\t'*} == "$child" ]]; then
+        pos=$idx
+        break
+      fi
+    done < "$items_file"
+  fi
+
+  local q_arg=${(q)q_file} items_arg=${(q)items_file}
+  [[ $q_arg != *['()']* && $items_arg != *['()']* ]] || { print -u2 "path-list: unsafe state_dir path"; exit 2 }
+  printf '%s\n' "unbind(change)+transform-query(cat ${q_arg})+reload-sync(cat ${items_arg})+pos(${pos})+rebind(change)"
+}
+
+function cmd_rubout() {
+  local q=$1
+  q=${q%/}
+  if [[ $q == */* ]]; then
+    printf '%s' "${q%/*}/"
+  elif [[ $q == *" "* ]]; then
+    printf '%s' "${q% *} "
+  fi
+}
+
+case ${1-} in
+  list)
+    (( $# == 2 )) || { print -u2 "path-list: usage: path-list list <query>"; exit 2 }
+    list_entries "$2" || exit 2
+    ;;
+  up)
+    (( $# == 3 )) || { print -u2 "path-list: usage: path-list up <query> <state_dir>"; exit 2 }
+    cmd_up "$2" "$3"
+    ;;
+  rubout)
+    (( $# == 2 )) || { print -u2 "path-list: usage: path-list rubout <query>"; exit 2 }
+    cmd_rubout "$2"
+    ;;
+  *)
+    print -u2 "path-list: unknown subcommand: ${1-<missing>}"
+    exit 2
+    ;;
+esac
+exit 0

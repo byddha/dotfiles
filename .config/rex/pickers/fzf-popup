@@ -1,0 +1,89 @@
+#!/usr/bin/zsh -f
+emulate -L zsh
+
+[[ -n $REX_BLOCK ]] || { print -u2 "rex-fzf-popup: REX_BLOCK is not set"; exit 2 }
+
+local rows=${REX_POPUP_ROWS:-11}
+local cols=${REX_POPUP_COLS:-66}
+local label=${REX_POPUP_LABEL:-}
+local row_offset=${REX_POPUP_ROW_OFFSET:-0}
+
+[[ $rows == <-> ]] || { print -u2 "rex-fzf-popup: invalid REX_POPUP_ROWS=$rows"; exit 2 }
+[[ $cols == <-> ]] || { print -u2 "rex-fzf-popup: invalid REX_POPUP_COLS=$cols"; exit 2 }
+[[ $row_offset == (-|)<-> ]] || { print -u2 "rex-fzf-popup: invalid REX_POPUP_ROW_OFFSET=$row_offset"; exit 2 }
+
+local script_dir="${${(%):-%x}:A:h}"
+local tmp
+tmp=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/rex-popup.XXXXXX") || exit 2
+trap 'rm -rf -- "$tmp"' EXIT
+
+cat > "$tmp/in" || exit 2
+
+local -a args=(
+  --ansi
+  --layout=reverse
+  --info=inline-right
+  --input-border=bottom
+  --pointer=▌
+  --gutter=' '
+  --highlight-line
+  --no-scrollbar
+  --bind='ctrl-h:backward-kill-word,ctrl-bspace:backward-kill-word'
+  --color='bg:-1,bg+:0,fg+:-1:bold,prompt:5,pointer:5,hl:4:bold,hl+:4:bold,info:8,border:8,separator:8,ghost:8,gutter:-1'
+)
+
+local is_ftb=0 hval=""
+local i=1 argc=$#
+while (( i <= argc )); do
+  local a=$argv[i]
+  case $a in
+    --height=*)
+      hval=${a#--height=}
+      ;;
+    --height)
+      (( i++ ))
+      (( i <= argc )) && hval=$argv[i]
+      ;;
+    --min-height=*)
+      ;;
+    --min-height)
+      (( i++ ))
+      ;;
+    --preview=*|--preview)
+      (( cols < 104 )) && cols=104
+      args+=("$a")
+      ;;
+    '--delimiter=\x00')
+      is_ftb=1
+      args+=("$a")
+      ;;
+    *)
+      args+=("$a")
+      ;;
+  esac
+  (( i++ ))
+done
+
+if [[ $hval == <-> ]]; then
+  rows=$(( hval < 7 ? 7 : (hval > 18 ? 18 : hval) ))
+fi
+
+if (( is_ftb )); then
+  [[ -z $label ]] && label="Complete"
+  (( row_offset == 0 )) && row_offset=-1
+  args+=(--prompt=' 󰌒  ')
+fi
+[[ -z $label ]] && label="Picker"
+
+printf '%s\0' "${args[@]}" > "$tmp/argv" || exit 2
+
+local fzf_rc
+fzf_rc=$(rex --autostart=false do "$script_dir/fzf-popup.lua" \
+  "dir=$tmp" "cwd=$PWD" "label=$label" "rows=$rows" "cols=$cols" "row_offset=$row_offset") || exit 2
+
+[[ $fzf_rc == <-> ]] || { print -u2 "rex-fzf-popup: unexpected rc=$fzf_rc"; exit 2 }
+if (( fzf_rc == 0 )); then
+  [[ -f $tmp/out ]] || { print -u2 "rex-fzf-popup: missing output file after rc=0"; exit 2 }
+  cat "$tmp/out" || exit 2
+fi
+exit $fzf_rc
