@@ -30,3 +30,6 @@ windows/prompt/out/
 # local Pi package deps & pi-automode runtime logs
 pi/node_modules/
 .pi/agent/extensions/pi-automode/logs/
+
+# Neovim runtime logs
+nvim.log
