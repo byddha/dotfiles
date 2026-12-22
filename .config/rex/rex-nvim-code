@@ -1,0 +1,49 @@
+#!/bin/sh
+# Claude Code blanks its screen for terminal editors but not for GUI ones, which
+# it recognizes by the word "code" in the command name. It then calls the editor
+# the way VS Code expects: -g FILE:LINE.
+if [ "$1" = -g ]; then
+  set -- "+${2##*:}" "${2%:*}"
+fi
+
+[ -n "$REX_BLOCK" ] || exec nvim "$@"
+
+window=$(rex block inspect "$REX_BLOCK" --json | jq -r '[.. | .window_id? | strings][0] // empty')
+
+block=$(WINDOW="$window" ARGS="$(printf '%s\n' "$@")" rex do -e '
+  local command = {"/usr/bin/env", "PATH=" .. os.getenv("PATH"), "nvim"}
+  for arg in os.getenv("ARGS"):gmatch("[^\n]+") do
+    command[#command + 1] = arg
+  end
+  local layer = assert(rex.call("session.new_layer", {
+    session_id = rex.session_id,
+    window_id = os.getenv("WINDOW"),
+    bounds = {0.1, 0.1, 0.8, 0.8},
+    focus = true,
+    layout = {block = {
+      label = "Editor",
+      flavor = "com.superlogical.terminal.shell",
+      options = {shell = "none", cwd = os.getenv("PWD"), command = command},
+    }},
+  }))
+  return layer.block_ids[1]
+' | tr -d '"')
+[ -n "$block" ] || exit 1
+
+rex wait "$block" 2>/dev/null &
+waiter=$!
+# Closing the pane by hand keeps nvim running, hidden, for about a minute so it
+# can be undone. rex wait would block until then, so watch for the pane itself.
+while kill -0 $waiter 2>/dev/null; do
+  rex block inspect "$block" >/dev/null 2>&1
+  if [ $? -eq 3 ] && kill -0 $waiter 2>/dev/null; then
+    kill $waiter
+    exit 0
+  fi
+  sleep 0.3
+done
+wait $waiter
+rc=$?
+# Rex keeps the block open when nvim exits with an error, as :cq does.
+rex block close "$block" >/dev/null 2>&1
+exit $rc

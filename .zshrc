@@ -125,7 +125,7 @@ function ludusavi() {
 # Integrations
 eval "$(zoxide init zsh)"
 if [[ -n $REX_BLOCK ]]; then
-  source "$HOME/.config/rex/pickers/pickers.zsh"
+  source "$HOME/.config/rex/rex.zsh"
 else
   eval "$(fzf --zsh)"
 fi
