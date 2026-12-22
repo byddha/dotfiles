@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""clankers - show Claude, Antigravity (agy) and Codex plan limits in one place
+
+Asks each CLI for its own numbers, so there are no tokens to read here and no
+model calls are made.
+
+Logos and bars are Kitty graphics, the bars coloured by theme-set. The tick on a
+bar is how much of the time window has passed: a fill beyond it means the limit
+runs out before it resets, at the same pace.
+
+deps: rsvg-convert (librsvg)
+"""
+
+import argparse
+import base64
+import fcntl
+import json
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import termios
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+TIMEOUT = 30
+BAR_WIDTH = 24
+THEME_DIR = Path.home() / ".cache/theme"
+WEEK = 7 * 24 * 60
+
+
+def paint(code, text):
+    return f"\033[{code}m{text}\033[0m"
+
+
+def run_json(*cmd):
+    proc = subprocess.run(
+        cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=TIMEOUT, cwd=Path.home(),
+    )
+    if proc.returncode:
+        lines = (proc.stderr or proc.stdout).strip().splitlines()
+        raise RuntimeError(lines[-1] if lines else f"exit code {proc.returncode}")
+    return json.loads(proc.stdout)
+
+
+def parse_claude_reset(text):
+    """'Dec 22, 10:50pm (Europe/Bucharest)' -> datetime, or the text itself if the format changed"""
+    match = re.fullmatch(r"(\w{3} \d+),? (?:at )?(\d+)(?::(\d+))?([ap]m) \((.+)\)", text)
+    if not match:
+        return text
+    day, hour, minute, ampm, zone = match.groups()
+    try:
+        now = datetime.now(ZoneInfo(zone))
+        reset = datetime.strptime(
+            f"{now.year} {day} {hour}:{minute or '00'}{ampm}", "%Y %b %d %I:%M%p"
+        ).replace(tzinfo=now.tzinfo)
+    except (ValueError, KeyError):
+        return text
+    # the year is not printed, so a January reset seen in December looks long past
+    if reset < now - timedelta(days=30):
+        reset = reset.replace(year=now.year + 1)
+    return reset
+
+
+def claude_account():
+    status = run_json("claude", "auth", "status", "--json")
+    plan = status.get("subscriptionType") or "no plan"
+    if plan in ("team", "enterprise"):
+        return f"work · {plan} · {status['orgName']}"
+    return f"personal · {plan}"
+
+
+def fetch_claude():
+    # --output-format json only wraps the same text, there are no structured fields for limits
+    text = run_json(
+        "claude", "-p", "/usage", "--output-format", "json", "--no-session-persistence"
+    )["result"]
+    rows = []
+    for label, used, rest in re.findall(r"^(Current [^:\n]+): (\d+(?:\.\d+)?)% used(.*)$", text, re.M):
+        reset = re.search(r"resets (.+)$", rest)
+        window = 300 if label == "Current session" else WEEK
+        label = {"Current session": "5h"}.get(label, label.replace("Current week", "Weekly"))
+        label = label.replace(" (all models)", "")
+        rows.append((label, float(used), parse_claude_reset(reset[1]) if reset else None, window))
+    if not rows:
+        raise RuntimeError(text.strip().splitlines()[0] if text.strip() else "empty /usage output")
+    return claude_account(), rows, []
+
+
+def fetch_agy():
+    data = run_json("agy", "usage", "--json")["command"]["data"]
+    windows = {"5h": ("5h", 300), "weekly": ("Weekly", WEEK)}
+    rows = []
+    for group in data["groups"]:
+        name = re.sub(r" models$", "", group["name"], flags=re.I)
+        for bucket in sorted(group.get("buckets", []), key=lambda b: b.get("window") != "5h"):
+            window, minutes = windows.get(bucket.get("window"), (bucket["name"], None))
+            left = bucket.get("remaining_fraction")
+            reset = bucket.get("reset_time")
+            rows.append((
+                f"{name} {window}",
+                None if left is None else (1 - left) * 100,
+                datetime.fromisoformat(reset) if reset else None,
+                minutes,
+            ))
+    return "", rows, []
+
+
+def codex_rate_limits():
+    requests = [
+        {"id": 0, "method": "initialize",
+         "params": {"clientInfo": {"name": "clankers", "version": "1.0"}}},
+        {"method": "initialized"},
+        {"id": 1, "method": "account/rateLimits/read"},
+    ]
+    proc = subprocess.Popen(
+        ["codex", "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, cwd=Path.home(),
+    )
+    timer = threading.Timer(TIMEOUT, proc.kill)
+    timer.start()
+    try:
+        proc.stdin.write("".join(json.dumps(r) + "\n" for r in requests))
+        # stdin stays open: the server quits on EOF without answering
+        proc.stdin.flush()
+        for line in proc.stdout:
+            message = json.loads(line)
+            if "error" in message:
+                raise RuntimeError(message["error"].get("message", "request failed"))
+            if message.get("id") == 1:
+                return message["result"]
+        raise RuntimeError("app-server gave no answer")
+    finally:
+        timer.cancel()
+        proc.kill()
+        proc.communicate()
+
+
+def fetch_codex():
+    data = codex_rate_limits()
+    limits = data.get("rateLimitsByLimitId") or {"codex": data["rateLimits"]}
+    rows = []
+    for limit_id, limit in limits.items():
+        prefix = "" if limit_id == "codex" else f"{limit.get('limitName') or limit_id} "
+        for window in (limit.get("primary"), limit.get("secondary")):
+            if not window:
+                continue
+            minutes = window.get("windowDurationMins")
+            if minutes == WEEK:
+                name = "Weekly"
+            else:
+                name = f"{minutes / 60:g}h" if minutes else "Limit"
+            reset = window.get("resetsAt")
+            rows.append((
+                prefix + name, window["usedPercent"],
+                datetime.fromtimestamp(reset).astimezone() if reset else None,
+                minutes,
+            ))
+    notes = []
+    resets = data.get("rateLimitResetCredits") or {}
+    if count := resets.get("availableCount"):
+        expiries = [c["expiresAt"] for c in resets.get("credits") or []
+                    if c.get("status") == "available" and c.get("expiresAt")]
+        note = f"{count} free limit reset{'s' * (count > 1)} available"
+        if expiries:
+            note += f", expires {datetime.fromtimestamp(min(expiries)):%a %d %b %H:%M}"
+        notes.append(note)
+    return data["rateLimits"].get("planType") or "", rows, notes
+
+
+# tile colour, glyph colour, glyph viewBox size and path
+LOGOS = {
+    "claude": ("#e6683d", "#fff", 100, "m19.6 66.5 19.7-11 .3-1-.3-.5h-1l-3.3-.2-11.2-.3L14 53l-9.5-.5-2.4-.5L0 49l.2-1.5 2-1.3 2.9.2 6.3.5 9.5.6 6.9.4L38 49.1h1.6l.2-.7-.5-.4-.4-.4L29 41l-10.6-7-5.6-4.1-3-2-1.5-2-.6-4.2 2.7-3 3.7.3.9.2 3.7 2.9 8 6.1L37 36l1.5 1.2.6-.4.1-.3-.7-1.1L33 25l-6-10.4-2.7-4.3-.7-2.6c-.3-1-.4-2-.4-3l3-4.2L28 0l4.2.6L33.8 2l2.6 6 4.1 9.3L47 29.9l2 3.8 1 3.4.3 1h.7v-.5l.5-7.2 1-8.7 1-11.2.3-3.2 1.6-3.8 3-2L61 2.6l2 2.9-.3 1.8-1.1 7.7L59 27.1l-1.5 8.2h.9l1-1.1 4.1-5.4 6.9-8.6 3-3.5L77 13l2.3-1.8h4.3l3.1 4.7-1.4 4.9-4.4 5.6-3.7 4.7-5.3 7.1-3.2 5.7.3.4h.7l12-2.6 6.4-1.1 7.6-1.3 3.5 1.6.4 1.6-1.4 3.4-8.2 2-9.6 2-14.3 3.3-.2.1.2.3 6.4.6 2.8.2h6.8l12.6 1 3.3 2 1.9 2.7-.3 2-5.1 2.6-6.8-1.6-16-3.8-5.4-1.3h-.8v.4l4.6 4.5 8.3 7.5L89 80.1l.5 2.4-1.3 2-1.4-.2-9.2-7-3.6-3-8-6.8h-.5v.7l1.8 2.7 9.8 14.7.5 4.5-.7 1.4-2.6 1-2.7-.6-5.8-8-6-9-4.7-8.2-.5.4-2.9 30.2-1.3 1.5-3 1.2-2.5-2-1.4-3 1.4-6.2 1.6-8 1.3-6.4 1.2-7.9.7-2.6v-.2H49L43 72l-9 12.3-7.2 7.6-1.7.7-3-1.5.3-2.8L24 86l10-12.8 6-7.9 4-4.6-.1-.5h-.3L17.2 77.4l-4.7.6-2-2 .2-3 1-1 8-5.5Z"),
+    "agy": ("#f9f9f9", "url(#gemini)", 48, "M22.24 37.55C23.41 40.23 24 43.09 24 46.13C24 43.09 24.57 40.23 25.7 37.55C26.88 34.87 28.45 32.55 30.43 30.57C32.41 28.59 34.74 27.03 37.42 25.89C40.1 24.72 42.96 24.13 46 24.13C42.96 24.13 40.1 23.56 37.42 22.43C34.81 21.3 32.45 19.7 30.43 17.7C28.43 15.69 26.83 13.32 25.7 10.71C24.57 8.03 24 5.17 24 2.13C24 5.17 23.41 8.03 22.24 10.71C21.1 13.39 19.54 15.72 17.56 17.7C15.55 19.7 13.19 21.3 10.58 22.43C7.9 23.56 5.04 24.13 2 24.13C5.04 24.13 7.9 24.72 10.58 25.89C13.26 27.03 15.58 28.59 17.56 30.57C19.54 32.55 21.1 34.87 22.24 37.55"),
+    "codex": ("#f8f8f8", "#000", 48, "M18.41 17.32L18.41 12.8C18.41 12.42 18.55 12.13 18.89 11.94L27.97 6.71C29.21 5.99 30.68 5.66 32.21 5.66C37.91 5.66 41.53 10.09 41.53 14.79C41.53 15.13 41.53 15.51 41.48 15.89L32.06 10.37C31.54 10.04 30.87 10.04 30.35 10.37L18.41 17.32L18.41 17.32ZM39.63 34.92L39.63 24.12C39.63 23.45 39.34 22.98 38.77 22.65L26.83 15.7L30.73 13.46C31.02 13.27 31.39 13.27 31.68 13.46L40.77 18.7C43.39 20.22 45.15 23.45 45.15 26.59C45.15 30.21 43.01 33.54 39.63 34.92L39.63 34.92ZM15.6 25.41L11.7 23.12C11.37 22.93 11.23 22.65 11.23 22.27L11.23 11.8C11.23 6.71 15.13 2.85 20.41 2.85C22.41 2.85 24.26 3.52 25.83 4.71L16.46 10.13C15.89 10.47 15.6 10.94 15.6 11.61L15.6 25.4L15.6 25.41ZM24 30.26L18.41 27.12L18.41 20.46L24 17.32L29.59 20.46L29.59 27.12L24 30.26ZM27.59 44.72C25.59 44.72 23.74 44.05 22.17 42.86L31.54 37.44C32.11 37.11 32.4 36.63 32.4 35.96L32.4 22.17L36.34 24.45C36.68 24.64 36.82 24.93 36.82 25.31L36.82 35.77C36.82 40.86 32.87 44.72 27.59 44.72L27.59 44.72ZM16.32 34.11L7.23 28.88C4.61 27.35 2.85 24.12 2.85 20.98C2.84 17.33 5.04 14.04 8.42 12.65L8.42 23.5C8.42 24.17 8.71 24.64 9.28 24.98L21.17 31.87L17.27 34.11C16.98 34.3 16.61 34.3 16.32 34.11ZM15.79 41.91C10.42 41.91 6.47 37.87 6.47 32.87C6.47 32.49 6.52 32.11 6.56 31.73L15.94 37.15C16.51 37.49 17.08 37.49 17.65 37.15L29.59 30.26L29.59 34.78C29.59 35.16 29.45 35.44 29.11 35.63L20.03 40.86C18.79 41.58 17.32 41.91 15.79 41.91L15.79 41.91ZM27.59 47.57C33.24 47.57 38.11 43.59 39.25 38.06C44.57 36.68 48 31.68 48 26.59C48 23.26 46.57 20.03 44 17.7C44.24 16.7 44.38 15.7 44.38 14.7C44.38 7.9 38.87 2.81 32.49 2.81C31.21 2.81 29.97 3 28.73 3.43C26.51 1.24 23.53.01 20.41 0C14.76 0 9.89 3.98 8.76 9.51C3.43 10.89 0 15.89 0 20.98C0 24.31 1.43 27.55 4 29.88C3.76 30.88 3.62 31.88 3.62 32.87C3.62 39.68 9.13 44.77 15.51 44.77C16.79 44.77 18.03 44.58 19.27 44.15C21.49 46.33 24.48 47.56 27.59 47.57L27.59 47.57Z"),
+}
+
+LOGO_COLUMNS = 3
+INDENT = " " * (LOGO_COLUMNS + 1)
+
+# red, yellow and green glow into the blue star from the top, left and bottom
+GEMINI_COLORS = """<defs><pattern id="gemini" width="48" height="48" patternUnits="userSpaceOnUse">
+<radialGradient id="r" cx=".45" cy="0" r=".45"><stop offset=".3" stop-color="#f0444c"/><stop offset="1" stop-color="#f0444c" stop-opacity="0"/></radialGradient>
+<radialGradient id="y" cx="0" cy=".5" r=".42"><stop offset=".3" stop-color="#fbb91f"/><stop offset="1" stop-color="#fbb91f" stop-opacity="0"/></radialGradient>
+<radialGradient id="g" cx=".42" cy="1" r=".45"><stop offset=".3" stop-color="#1fb45c"/><stop offset="1" stop-color="#1fb45c" stop-opacity="0"/></radialGradient>
+<rect width="48" height="48" fill="#3186ff"/><rect width="48" height="48" fill="url(#g)"/>
+<rect width="48" height="48" fill="url(#y)"/><rect width="48" height="48" fill="url(#r)"/></pattern></defs>"""
+
+
+class Graphics:
+    """Draws one-row images at the exact cell size of the terminal"""
+
+    def __init__(self):
+        rows, cols, width, height = struct.unpack(
+            "HHHH", fcntl.ioctl(sys.stdout, termios.TIOCGWINSZ, bytes(8)))
+        self.cell_width, self.cell_height = width // cols, height // rows
+        self.text, self.accent, self.warn, self.bad = load_theme()
+
+    def level(self, used):
+        return self.accent if used < 60 else self.warn if used < 85 else self.bad
+
+    def paint(self, color, text):
+        red, green, blue = bytes.fromhex(color[1:])
+        return f"\033[38;2;{red};{green};{blue}m{text}\033[0m"
+
+    def image(self, columns, body):
+        width, height = columns * self.cell_width, self.cell_height
+        svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">{body}</svg>'
+        png = subprocess.run(
+            ["rsvg-convert"], input=svg.encode(), capture_output=True, check=True, timeout=TIMEOUT
+        ).stdout
+        data = base64.b64encode(png).decode()
+        # the protocol allows at most 4096 bytes of payload per escape
+        chunks = [data[i:i + 4096] for i in range(0, len(data), 4096)]
+        out = ""
+        for i, chunk in enumerate(chunks):
+            head = f"a=T,f=100,c={columns},r=1,C=1,q=2," if i == 0 else ""
+            out += f"\033_G{head}m={int(i < len(chunks) - 1)};{chunk}\033\\"
+        return f"{out}\033[{columns}C"
+
+    def logo(self, name):
+        tile, color, box, path = LOGOS[name]
+        width, height = LOGO_COLUMNS * self.cell_width, self.cell_height
+        size = height * 0.72
+        return self.image(LOGO_COLUMNS, (
+            f'{GEMINI_COLORS}<rect width="{width}" height="{height}" rx="{height * 0.3}" fill="{tile}"/>'
+            f'<path transform="translate({(width - size) / 2} {(height - size) / 2}) scale({size / box})"'
+            f' fill="{color}" fill-rule="evenodd" d="{path}"/>'
+        ))
+
+    def bar(self, used, elapsed):
+        width, height = BAR_WIDTH * self.cell_width, self.cell_height
+        thick = max(4, round(height * 0.36))
+        top = (height - thick) // 2
+        # never shorter than its own round ends, so 1% still shows
+        fill = max(thick, min(used, 100) / 100 * width) if used > 0 else 0
+        color = self.level(used)
+        shape = f'y="{top}" height="{thick}" rx="{thick / 2}"'
+        tick = gap = ""
+        if elapsed is not None:
+            line = max(2, round(self.cell_width * 0.2))
+            x = round(min(max(elapsed * width - line / 2, line), width - 2 * line))
+            tall = thick + 2 * max(2, round(height * 0.12))
+            gap = f'<rect x="{x - line}" width="{3 * line}" height="{height}" fill="#000"/>'
+            tick = (f'<rect x="{x}" y="{(height - tall) // 2}" width="{line}" height="{tall}"'
+                    f' rx="{line / 2}" fill="{self.text}"/>')
+        return self.image(BAR_WIDTH, (
+            f'<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x2="{fill}">'
+            f'<stop stop-color="{color}" stop-opacity=".45"/><stop offset="1" stop-color="{color}"/>'
+            f'</linearGradient><mask id="m"><rect width="{width}" height="{height}" fill="#fff"/>{gap}</mask></defs>'
+            f'<g mask="url(#m)"><rect width="{width}" {shape} fill="{self.text}" fill-opacity=".14"/>'
+            f'<rect width="{fill}" {shape} fill="url(#g)"/></g>{tick}'
+        ))
+
+
+def load_theme():
+    mode = json.loads((THEME_DIR / "state.json").read_text())["mode"]
+    theme = json.loads((THEME_DIR / "dms-colors.json").read_text())
+    roles, ansi = theme["colors"][mode], theme["dank16"]
+    return roles["on_surface"], roles["primary"], ansi["color3"][mode], ansi["color1"][mode]
+
+
+def elapsed_share(reset, window):
+    if not window or not isinstance(reset, datetime):
+        return None
+    left = (reset - datetime.now().astimezone()).total_seconds() / 60
+    return min(1, max(0, 1 - left / window))
+
+
+def format_reset(reset, room):
+    if reset is None:
+        return ""
+    if isinstance(reset, str):
+        return f"resets {reset}"
+    reset = reset.astimezone()
+    now = datetime.now().astimezone()
+    minutes = max(0, int((reset - now).total_seconds() // 60))
+    days, hours, mins = minutes // 1440, minutes // 60 % 24, minutes % 60
+    if days:
+        left = f"{days}d {hours}h"
+    elif hours:
+        left = f"{hours}h {mins:02}m"
+    else:
+        left = f"{mins}m"
+    clock = f"{reset:%H:%M}" if reset.date() == now.date() else f"{reset:%a %d %b %H:%M}"
+    text = f"resets in {left:<7} {clock}"
+    return text if len(text) <= room else f"resets in {left}"
+
+
+def format_row(label, used, reset, window, width, graphics):
+    if used is None:
+        return f"{INDENT}{label:<{width}}  {paint(2, 'no data')}"
+    room = shutil.get_terminal_size().columns - len(INDENT) - width - BAR_WIDTH - 15
+    bar = graphics.bar(used, elapsed_share(reset, window))
+    percent = graphics.paint(graphics.level(used), f"{used:3.0f}% used")
+    return f"{INDENT}{label:<{width}}  {bar}  {percent}  {paint(2, format_reset(reset, room))}"
+
+
+PROVIDERS = {
+    "claude": ("Claude", fetch_claude),
+    "agy": ("Gemini (agy)", fetch_agy),
+    "codex": ("Codex", fetch_codex),
+}
+
+
+def attempt(fetch):
+    try:
+        return fetch(), None
+    except FileNotFoundError as error:
+        return None, f"{error.filename} is not installed"
+    except subprocess.TimeoutExpired:
+        return None, f"no answer after {TIMEOUT}s"
+    except (KeyError, TypeError, ValueError) as error:
+        return None, f"unexpected output, the format may have changed ({error!r})"
+    except (RuntimeError, OSError) as error:
+        return None, str(error)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="clankers", description="Show how much of the Claude, Gemini (agy) and Codex limits is used."
+    )
+    parser.add_argument("provider", nargs="*", help=f"only these: {', '.join(PROVIDERS)} (default: all)")
+    names = parser.parse_args().provider or list(PROVIDERS)
+    if unknown := [n for n in names if n not in PROVIDERS]:
+        parser.error(f"unknown provider: {', '.join(unknown)}")
+
+    if not sys.stdout.isatty():
+        sys.exit("clankers: draws images, so it needs a terminal")
+
+    graphics = Graphics()
+    with ThreadPoolExecutor() as pool:
+        results = list(pool.map(lambda n: attempt(PROVIDERS[n][1]), names))
+
+    width = max((len(row[0]) for data, _ in results if data for row in data[1]), default=0)
+    for name, (data, error) in zip(names, results):
+        plan, rows, notes = data or ("", [], [])
+        print(f"\n{graphics.logo(name)} {paint(1, PROVIDERS[name][0])}{paint(2, f'  {plan}') if plan else ''}")
+        if error:
+            print(f"{INDENT}{paint(31, error)}")
+        elif not rows:
+            print(f"{INDENT}{paint(2, 'no limits reported')}")
+        for row in rows:
+            print(format_row(*row, width, graphics))
+        for note in notes:
+            print(f"{INDENT}{paint(36, note)}")
+    print()
+    return any(error for _, error in results)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
