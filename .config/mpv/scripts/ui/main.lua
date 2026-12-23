@@ -9,6 +9,7 @@ local picker = require("picker")
 local thumb = require("thumb")
 local theme = require("theme")
 local library = require("library")
+local progress = require("progress")
 
 local CONFIG = {
     -- Seconds of cursor inactivity before auto-hiding the HUD
@@ -548,6 +549,7 @@ mp.observe_property("display-fps", "number", function(_, v)
     sync_anim_fps(v)
 end)
 
+progress.init(require("catalog").root)
 library.init(function(active)
     browsing = active
     if active then

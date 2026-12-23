@@ -171,8 +171,12 @@ local function details(state)
         box(x, top, w, 51, 6, selected and light or panel)
         if selected then box(x, top + 9, 3, 33, 1, orange) end
         label(file.code, x + 17, top + 25, 16, selected and orange or muted, 103)
-        label(file.title, x + 130, top + 25, 17, white, w - (file.position and 225 or 149))
-        if file.position then label(gfx.format_time(file.position), width - 65, top + 25, 15, orange, nil, "right") end
+        label(file.title, x + 130, top + 25, 17, white, w - ((file.watched or file.position) and 225 or 149))
+        if file.watched then
+            gfx.icon_check(cr, width - 73, top + 25, 18, orange, 1)
+        elseif file.position then
+            label(gfx.format_time(file.position), width - 65, top + 25, 15, orange, nil, "right")
+        end
         target("select", x, top, w, 51, i)
     end
 end

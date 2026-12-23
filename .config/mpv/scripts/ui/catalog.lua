@@ -2,6 +2,7 @@
 local mp = require("mp")
 local utils = require("mp.utils")
 local ffi = require("ffi")
+local progress = require("progress")
 local glib = ffi.load("libglib-2.0.so.0")
 
 ffi.cdef[[
@@ -10,7 +11,7 @@ void g_free(void *ptr);
 ]]
 
 local M = {}
-local ROOT = "/mnt/storage/Media"
+M.root = "/mnt/storage/Media"
 local VIDEO = { mkv=true, mp4=true, avi=true, m4v=true, webm=true, mov=true, ts=true }
 M.categories = {
     { label = "All" },
@@ -86,8 +87,16 @@ local function search_key(title, year)
     return { name = name:lower(), text = text:lower(), starts = starts }
 end
 
-local function read_title(category, name, current, watch_dir)
-    local dir = utils.join_path(ROOT .. "/" .. category.folder, name)
+local function next_unwatched(files, latest)
+    local passed = false
+    for _, file in ipairs(files) do
+        if passed and not file.watched then return file end
+        passed = passed or file == latest
+    end
+end
+
+local function read_title(category, name, current, watch_dir, watched)
+    local dir = utils.join_path(M.root .. "/" .. category.folder, name)
     local title, year = name:match("^(.*) %((%d%d%d%d)%)$")
     local item = {
         category = category,
@@ -103,20 +112,25 @@ local function read_title(category, name, current, watch_dir)
     if info and info.is_file then
         item.poster_id = md5(table.concat({item.poster, info.mtime, info.size}, ":"))
     end
-    local newest = -1
+    local latest, newest = nil, -1
     for _, filename in ipairs(files or {}) do
         if VIDEO[filename:lower():match("%.(%w+)$")] then
             local file = category.movie and { title = filename:gsub("%.%w+$", "") } or episode(filename)
             file.path = utils.join_path(dir, filename)
             local seconds, modified = position(file.path, current, watch_dir)
-            file.position = seconds
-            if modified and modified > newest then
-                item.resume, newest = file, modified
+            local done = watched[file.path]
+            file.position, file.watched = seconds, done ~= nil
+            file.restart = done and seconds and progress.near_end(seconds, done.duration)
+            modified = math.max(modified or -1, done and done.time or -1)
+            if modified > newest then
+                latest, newest = file, modified
             end
             table.insert(item.files, file)
         end
     end
     table.sort(item.files, episode_order)
+    if latest and latest.watched then latest = next_unwatched(item.files, latest) end
+    item.resume = latest
     if category.movie then
         for i, file in ipairs(item.files) do file.code = tostring(i) end
     end
@@ -133,12 +147,13 @@ function M.scan()
     local current = mp.get_property("path")
     if current then current = mp.command_native({"normalize-path", current}) end
     local watch_dir = mp.command_native({"expand-path", "~~state/watch_later/"})
+    local watched = progress.load()
     for _, category in ipairs(M.categories) do
         if category.folder then
-            local names = utils.readdir(ROOT .. "/" .. category.folder, "dirs")
+            local names = utils.readdir(M.root .. "/" .. category.folder, "dirs")
             if not names then complete = false end
             for _, name in ipairs(names or {}) do
-                local item, readable = read_title(category, name, current, watch_dir)
+                local item, readable = read_title(category, name, current, watch_dir, watched)
                 if not readable then complete = false end
                 table.insert(items, item)
             end

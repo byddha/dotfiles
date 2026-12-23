@@ -62,7 +62,11 @@ local function play(file)
         if current and mp.get_property_bool("save-position-on-quit") then
             mp.commandv("write-watch-later-config")
         end
-        mp.commandv("loadfile", file.path, "replace")
+        if file.restart then
+            mp.commandv("loadfile", file.path, "replace", -1, "start=0")
+        else
+            mp.commandv("loadfile", file.path, "replace")
+        end
     end
     state.paused = false
     close()
