@@ -114,6 +114,12 @@ function y() {
   fi
   rm -f -- "$tmp"
 }
+function gg() {
+  nvim -c "set rtp+=/mnt/data/Dev/gitgud.nvim" \
+    -c "runtime plugin/gitgud.lua" \
+    -c "GitGud $1" \
+    -c 'lua vim.api.nvim_create_autocmd("TabClosed", { callback = vim.schedule_wrap(function() vim.cmd("qa") end) })'
+}
 
 # Integrations
 eval "$(zoxide init zsh)"
