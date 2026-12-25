@@ -10,6 +10,7 @@ return {
             python = {},
             cs = { "csharpier" },
             go = { "goimports" },
+            gdscript = { "gd-fmt" },
         },
 
         format_on_save = {
@@ -18,6 +19,10 @@ return {
         },
 
         formatters = {
+            ["gd-fmt"] = {
+                command = "gd-fmt",
+                args = { "--stdin-filename", "$FILENAME", "-" },
+            },
             csharpier = {
                 command = "dotnet-csharpier",
                 args = { "--write-stdout" },

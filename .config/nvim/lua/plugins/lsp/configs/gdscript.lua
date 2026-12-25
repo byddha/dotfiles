@@ -1,4 +1,5 @@
 return {
     filetypes = { "gdscript" },
-    root_markers = { "project.godot", ".git" },
+    root_markers = { "project.godot" },
+    workspace_required = true,
 }
