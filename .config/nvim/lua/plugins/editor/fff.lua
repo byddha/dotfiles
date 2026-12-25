@@ -18,7 +18,7 @@ return {
         },
     },
     -- fff builds its own floats (zindex 51+) and has no backdrop option, so
-    -- reproduce the one Snacks.win draws for lazygit and the pickers.
+    -- reproduce the one Snacks.win draws for the pickers.
     config = function(_, opts)
         require("fff").setup(opts)
         vim.api.nvim_set_hl(0, "FffBackdrop", { bg = "#000000", default = true })

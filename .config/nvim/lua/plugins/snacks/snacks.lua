@@ -6,11 +6,7 @@ return {
         bigfile = { enabled = true },
         notifier = { enabled = true },
         quickfile = { enabled = true },
-        lazygit = { enabled = true },
         words = { enabled = true },
-        styles = {
-            lazygit = { backdrop = 40 }, -- match the pickers; lower = darker
-        },
     },
     keys = {
         {
@@ -19,13 +15,6 @@ return {
                 Snacks.explorer()
             end,
             desc = "Open File Explorer",
-        },
-        {
-            "<leader>go",
-            function()
-                Snacks.lazygit()
-            end,
-            desc = "Open Lazygit",
         },
         {
             "<leader>gO",

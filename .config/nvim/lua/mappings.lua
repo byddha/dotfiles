@@ -33,7 +33,7 @@ map("n", "<leader><tab>d", "<cmd>tabclose<cr>", { desc = "Close Tab" })
 map("n", "<leader><tab>[", "<cmd>tabprevious<cr>", { desc = "Previous Tab" })
 
 -- QUIT
-map("n", "<leader>qq", "<cmd>qa<cr>", { desc = "Quit All" })
+map("n", "<leader>qq", vim.g.gitgud_special and "<Nop>" or "<cmd>qa<cr>", { desc = "Quit All" })
 
 -- BUFFERS
 map("n", "[b", "<cmd>bprevious<cr>", { desc = "Prev Buffer" })

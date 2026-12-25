@@ -72,12 +72,8 @@ local Git = {
 
     on_click = {
         name = "heirline_git",
-        callback = function(_, _, _, button)
-            if button == "r" then
-                Snacks.lazygit()
-            else
-                vim.cmd "CodeDiff"
-            end
+        callback = function()
+            vim.cmd "GitGud"
         end,
     },
 

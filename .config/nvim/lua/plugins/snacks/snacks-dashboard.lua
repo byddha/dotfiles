@@ -2,7 +2,7 @@ return {
     "folke/snacks.nvim",
     opts = {
         dashboard = {
-            enabled = true,
+            enabled = not vim.g.gitgud_special,
             preset = {
                 keys = {
                     { icon = " ", key = "f", desc = "Find File", action = ":lua require('fff').find_files()" },

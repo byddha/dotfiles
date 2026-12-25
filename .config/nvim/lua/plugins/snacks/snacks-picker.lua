@@ -4,7 +4,7 @@ return {
         picker = {
             enabled = true,
             -- every layout preset ships `backdrop = false`; turn it back on for
-            -- all pickers so they dim the editor like the lazygit window does
+            -- all pickers so they dim the editor
             -- lower blend = darker; 60 is the snacks default and too weak here
             layout = { layout = { backdrop = 40 } },
             formatters = { file = { git_status_hl = false } },
