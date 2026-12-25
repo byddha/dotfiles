@@ -552,7 +552,7 @@ PanelWindow {
             if (root.snipMode === "save") {
                 cmd = `mkdir -p ~/Pictures/Screenshots && cp '${f}' ~/Pictures/Screenshots/screenshot_$(date +%Y-%m-%d_%H-%M-%S).png && ${cleanup}`;
             } else if (root.snipMode === "lens") {
-                cmd = `imageLink=$(curl -sF files[]=@'${f}' 'https://uguu.se/upload' | jq -r '.files[0].url') && xdg-open "https://lens.google.com/uploadbyurl?url=\${imageLink}" && ${cleanup}`;
+                cmd = `'${Qt.resolvedUrl("../../scripts/images/lens.sh").toString().replace("file://", "")}' '${f}' && ${cleanup}`;
             } else if (root.snipMode === "ocr") {
                 root.readText(f);
                 return;
