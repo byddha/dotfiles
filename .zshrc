@@ -105,7 +105,6 @@ add-zle-hook-widget zle-line-finish _vi_cursor_reset
 # Aliases & functions
 alias ls='eza --color=always --group-directories-first --icons=auto'
 alias lst='eza --color=always --group-directories-first --icons=auto --tree'
-alias lst2='eza --color=always --group-directories-first --icons=auto --tree --level=2'
 alias lg='lazygit'
 function y() {
   local tmp="$(mktemp -t "yazi-cwd.XXXXXX")" cwd
@@ -114,12 +113,6 @@ function y() {
     builtin cd -- "$cwd"
   fi
   rm -f -- "$tmp"
-}
-function mpvhdr() {
-  ENABLE_HDR_WSI=1 mpv --vo=gpu-next --target-colorspace-hint --gpu-api=vulkan --gpu-context=waylandvk "$@"
-}
-function ludusavi() {
-  flatpak run --command=ludusavi com.github.mtkennerly.ludusavi "$@"
 }
 
 # Integrations
