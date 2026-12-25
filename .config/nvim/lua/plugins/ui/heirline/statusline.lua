@@ -2,6 +2,7 @@ local conditions = require "heirline.conditions"
 local shared = require "plugins.ui.heirline.shared"
 local repo = require "plugins.ui.heirline.git"
 local activity = require "plugins.ui.heirline.activity"
+local gitgud = require "plugins.ui.heirline.gitgud"
 
 local ViMode = {
     static = {
@@ -442,6 +443,7 @@ local Special = shared.bar {
     end,
     { FileType },
     { HelpFile },
+    { gitgud.component(24) },
     shared.Align,
 }
 
@@ -453,6 +455,21 @@ local Terminal = shared.bar {
     { FileType },
     { TerminalName },
     shared.Align,
+}
+
+-- the right side takes about this much
+local GitGudHints = gitgud.component(60)
+
+local GitGud = shared.bar {
+    condition = GitGudHints.condition,
+    { GitGudHints },
+    shared.Align,
+    { Activity },
+    shared.Align,
+    { FileEncoding, },
+    { Position },
+    { provider = " " },
+    { LspActive,     bg = 2 },
 }
 
 local Default = shared.bar {
@@ -478,5 +495,6 @@ return {
 
     Special,
     Terminal,
+    GitGud,
     Default,
 }
