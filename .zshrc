@@ -115,10 +115,8 @@ function y() {
   rm -f -- "$tmp"
 }
 function gg() {
-  nvim -c "set rtp+=/mnt/data/Dev/gitgud.nvim" \
-    -c "runtime plugin/gitgud.lua" \
-    -c "GitGud $1" \
-    -c 'lua vim.api.nvim_create_autocmd("TabClosed", { callback = vim.schedule_wrap(function() vim.cmd("qa") end) })'
+  nvim -c "GitGud $1" \
+    -c 'lua vim.api.nvim_create_autocmd("TabClosed", { callback = vim.schedule_wrap(function() if #require("gitgud.api").workspaces() == 0 then vim.cmd("qa") end end) })'
 }
 
 # Integrations
