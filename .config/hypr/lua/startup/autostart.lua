@@ -16,6 +16,7 @@ local commands = {
     "waydroid session start",
     "kbuildsycoca6",
     "bash -c 'for i in $(seq 1 20); do bloqlight set 255,255,255 && break; sleep 0.5; done'",
+    [[ghostty --class=dev.gitgud -e zsh -ic 'while nvim --cmd "let g:gitgud_special = v:true" -c GitGudRecent; do :; done']],
     "dev.vencord.Vesktop",
     after_notification_daemon("gio launch ~/.local/share/applications/webapp-whatsapp.desktop"),
     after_notification_daemon("gio launch ~/.local/share/applications/webapp-teams.desktop"),

@@ -97,6 +97,13 @@ local rules = {
         workspace = "special:chatapps silent",
     },
     {
+        name             = "special-gitgud",
+        match            = { class = "^(dev\\.gitgud)$" },
+        workspace        = "special:gitgud silent",
+        scrolling_width  = 1,
+        no_initial_focus = true,
+    },
+    {
         name      = "special-gaming-individual",
         match     = { class = "cstrike_linux64" },
         workspace = "special:gaming silent",
