@@ -3,6 +3,7 @@ return {
     cmd = { "GitGud", "GitGudRecent", "GitGudSwitch", "GitGudClose" },
     keys = {
         { "<C-g>", "<cmd>GitGudSwitch<cr>", desc = "Switch between code and gitgud" },
+        { "<C-S-g>", "<cmd>GitGudRecent<cr>", desc = "Choose a repository in gitgud" },
     },
     init = function()
         if not vim.g.gitgud_special then
